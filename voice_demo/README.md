@@ -1,0 +1,73 @@
+# Noor · Dar Amman — Jordanian voice demo
+
+A standalone restaurant reservation prototype, separate from the original Nova RAG service. No real reservations, database engine, external customer integrations, or real customer records. The profiles and restaurant are synthetic. The demo is intended to run on localhost only; name-based profile selection is **not production authentication**.
+
+## macOS (Apple Silicon, Python 3.11)
+
+From the repository root:
+
+```bash
+brew install ffmpeg espeak-ng
+python3.11 -m venv .venv-voice-demo
+source .venv-voice-demo/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r voice_demo/requirements.txt
+cp voice_demo/.env.example voice_demo/.env
+```
+
+Add your own OpenRouter API key to `voice_demo/.env`. The default LLM is configurable with `OPENROUTER_MODEL`; select a model that supports JSON object responses and SSE streaming. Do not commit the key. You can reuse an existing installation of the models by setting `SOFELIA_DIR` to the directory containing the model, config, voice and frontend files. Whisper automatically uses its normal local model cache.
+
+For an initial **real TTS-only** check (does not load Whisper or call OpenRouter):
+
+```bash
+python -m voice_demo.check_voice --text 'يعطيك العافية، حجزك بكرا الساعة ثمانية ونص المسا لست أشخاص.'
+open voice_demo/data/voice_check.wav
+```
+
+Start the full demo (the first startup downloads and warms the two models):
+
+```bash
+python -m uvicorn voice_demo.main:app --host 127.0.0.1 --port 8001
+```
+
+Open **http://127.0.0.1:8001** in Chrome or Edge. Select أحمد (returning customer with a synthetic booking) or ليان (new customer), or enter a new demo name. Click **ابدأ المكالمة** and select the actual mic. Use headphones, especially for barge-in tests. The UI also supports a text-only call with spoken replies for debugging.
+
+The exact model is [hamdallah/Sofelia-TTS-82M](https://huggingface.co/hamdallah/Sofelia-TTS-82M), Eliaa. Its upstream model is Palestinian/Levantine, not a certified Jordanian voice. Judge Ammani pronunciation by listening. The model card declares Apache-2.0; keep the upstream license and verify voice/data usage obligations before public or commercial deployment. This adapter downloads upstream model files and imports its dialect frontend. Set `SOFELIA_REVISION` to a reviewed commit hash for reproducibility. CPU is default for both models; other devices may require compatibility tests.
+
+## Architecture and latency
+
+- Browser AudioWorklet captures mono PCM16, downsampling to 16 kHz, and sends 20 ms frames over the same-origin WebSocket.
+- Server WebRTC VAD: 300 ms pre-roll, four voiced frames to start, configurable end silence (650 ms default), short false-trigger rejection. Recording remains active while the assistant plays. Browser echo cancellation helps, but speaker feedback can still produce false barge-ins.
+- Whisper Medium transcribes a completed utterance asynchronously. This is endpointed STT, **not incremental Whisper transcription**. Arabic is specified; code-switch accuracy needs real audio testing.
+- The LLM uses streaming SSE JSON. Only the validated complete JSON updates reservation state and generates the response, avoiding spoken claims based on partial JSON. First-token latency is measured, but partial JSON is not read aloud.
+- Sofelia is loaded once. Complete spoken clauses are synthesized one at a time and streamed as 24 kHz PCM16 in 100 ms WebSocket packets. The browser schedules the audio immediately and can play the prior clause while generating the next. This is clause-level streaming, not native token-level TTS.
+- At speech onset or when the user presses the interruption control, the server cancels the current async turn, increments its generation ID, and the browser stops scheduled audio. Packets carry their generation number. Already-running native inference threads cannot always be cancelled and may briefly delay a subsequent turn; model locks prevent concurrent access.
+- First-audio metric begins at VAD endpoint (or text receipt) and ends when the first synthesized audio is ready. The browser reports scheduled playback latency from receipt of transcribing/thinking. Neither metric includes the preceding endpoint silence. Use real-device measurements rather than claiming a fixed latency.
+- State is stored atomically in `voice_demo/data/profiles.json`, excluded from git. One call per profile at a time. Draft fields are separate from confirmed bookings; a change requires reconfirmation. Current demo supports one confirmed booking per profile. Previous conversations are bounded to 40 messages; last 16 are used as LLM context. Returning users get a context-aware greeting.
+
+## Demo flow
+
+1. Choose أحمد. Start a call; Noor should refer to his confirmed mock booking.
+2. Say: "بدي أغيّر حجز بكرا، خلّيه الساعة ثمانية وست أشخاص." Confirm the new summary.
+3. Sign out/end call, reload and sign in as أحمد; the new booking remains saved.
+4. Choose ليان (first visit on a clean store), say "بدي أحجز table لبكرا"، then provide time, party size, and name over separate turns.
+5. Interrupt while Noor is speaking: "لحظة، sorry، خلّيها خمسة." Verify prior playback ends and the slots update. No real reservation is made.
+6. Ask an unrelated question, then return to the reservation. Test feminine, masculine and neutral address, numbers, code-switching, rapid speech, and quiet microphone.
+
+To reset synthetic data, stop the server and rename/delete `voice_demo/data/profiles.json` (only the demo file). This resets all local demo history; do not remove it if you want to preserve the current demo state.
+
+## Transport-only verification
+
+For a quick UI/backend smoke check without real weights, create a separate mock state file:
+
+```bash
+MOCK_MODE=1 DEMO_STORE=/tmp/noor-demo-test.json python -m uvicorn voice_demo.main:app --host 127.0.0.1 --port 8001
+```
+
+**Mock mode emits a diagnostic tone and canned text, not an AI-generated voice. Do not use it in a real demonstration.** It uses an energy VAD for testing in place of WebRTC VAD. For automated tests:
+
+```bash
+python -m unittest discover -s voice_demo/tests -v
+```
+
+The test suite exercises state machine transitions, corrections, confirmation, persistence, number normalization, VAD, WebSocket framing and interruption. Real STT/TTS quality, acoustic echo handling, LLM extraction quality and response latency still need live validation on the target Mac. No cloud GPU is required by the default configuration, but Whisper Medium CPU latency may be significant. Production hardening would include real identity/session security, approved voice/data rights, robust audio transport/jitter handling, streaming STT, worker isolation, observability and tests with real speakers.

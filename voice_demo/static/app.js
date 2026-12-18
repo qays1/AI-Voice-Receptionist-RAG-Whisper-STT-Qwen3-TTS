@@ -1,0 +1,101 @@
+"use strict";
+const $=id=>document.getElementById(id);
+let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,heard=false,errorTimer=null,closing=false;
+const metricIds=["stt_ms","llm_ttft_ms","llm_ms","first_audio_ms","playback_ms","generation_total_ms"];
+const states={idle:["جاهزة تحكي معك","ابدأ المكالمة واسمح باستخدام المايك"],listening:["بسمعك","احكي براحتك"],capturing:["بسمع كلامك","كمّل، لما توقف نور رح ترد"],transcribing:["بفهم كلامك","جاري تحويل الصوت لنص"],thinking:["لحظة واحدة","نور بتجهّز الرد"],speaking:["نور بتحكي","بتقدر تقاطعها بأي وقت"]};
+function state(s){const v=states[s]||states.idle;$("orb").dataset.state=s;$("voiceState").textContent=v[0];$("voiceHint").textContent=v[1]}
+function error(msg){clearTimeout(errorTimer);$("error").textContent=msg;$("error").hidden=false;errorTimer=setTimeout(()=>$("error").hidden=true,8500)}
+async function api(url,options={}){const r=await fetch(url,options);if(!r.ok){let msg="تعذر الاتصال";try{msg=(await r.json()).detail||msg}catch{}throw new Error(msg)}return r.json()}
+function clearMetrics(){for(const id of metricIds)$(id).textContent="—";turnStarted=null;heard=false}
+function metrics(values){for(const [k,v] of Object.entries(values))if(metricIds.includes(k))$(k).textContent=String(v)}
+function message(role,text){$("messages").querySelector(".empty")?.remove();const row=document.createElement("div");row.className="msg "+role;const tag=document.createElement("span");tag.className="label";tag.textContent=role==="user"?"إنت":"نور";const bubble=document.createElement("div");bubble.className="bubble";bubble.dir="auto";bubble.textContent=text;row.append(tag,bubble);$("messages").append(row);$("messages").scrollTop=$("messages").scrollHeight}
+function history(p){$("messages").replaceChildren();if(!p.history.length){const a=document.createElement("div");a.className="empty";a.textContent="المحادثة رح تظهر هون بعد ما تبدأ المكالمة."; $("messages").append(a)}else p.history.forEach(x=>message(x.role,x.content))}
+function render(p,loadHistory=false){
+  profile=p;$("login").hidden=true;$("workspace").hidden=false;$("logout").hidden=false;
+  $("welcomeText").textContent="أهلين، "+p.name;$("visitBadge").textContent=p.visits?("زيارات: "+p.visits):"أول زيارة";
+  $("profileName").textContent=p.name;$("initial").textContent=p.name[0];$("profileDetails").textContent=(p.visits>1?"عميل سابق":p.visits===1?"زيارة واحدة":"ملف جديد")+" · "+p.turns+" رد محفوظ";
+  $("sessionCount").textContent=p.turns+" جولة محفوظة";
+  const draft=p.draft||{},hasDraft=Object.keys(draft).length>0,b=p.booking,cur=hasDraft?draft:(b||{});
+  $("bookingStatus").textContent=p.awaiting?"بانتظار التأكيد":hasDraft?"مسودة":b?"مؤكد":"لا يوجد";
+  $("bookingStatus").className="pill "+(p.awaiting||hasDraft?"warn":b?"confirmed-tag":"");
+  $("slots").replaceChildren();for(const [key,label] of [["name","الاسم"],["date","التاريخ"],["time","الوقت"],["guests","عدد الأشخاص"]]){
+    const item=document.createElement("div");item.className="slot";const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=label;dd.textContent=cur[key]??"—";if(key==="date"||key==="time")dd.dir="ltr";item.append(dt,dd);$("slots").append(item);
+  }
+  $("confirmed").hidden=!(b&&hasDraft);if(b&&hasDraft)$("confirmed").textContent="الحجز السابق لسه مؤكد: "+b.name+" · "+b.date+" · "+b.time+" · "+b.guests+" أشخاص";
+  $("memoryNote").textContent="معلوماتك محفوظة بهذا الملف، حتى لو سكّرت الصفحة ورجعت.";
+  if(loadHistory)history(p);
+}
+async function signIn(name,gender){try{const p=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,gender})});render(p,true)}catch(e){error(e.message)}}
+$("loginForm").addEventListener("submit",e=>{e.preventDefault();signIn($("name").value,$("gender").value)});
+document.querySelectorAll(".sample").forEach(b=>b.onclick=()=>signIn(b.dataset.name,b.dataset.gender));
+$("logout").onclick=async()=>{await stopCall();try{await api("/api/logout",{method:"POST"});profile=null;$("workspace").hidden=true;$("login").hidden=false;$("logout").hidden=true}catch(e){error(e.message)}};
+async function listDevices(){if(!navigator.mediaDevices?.enumerateDevices)return;try{const devices=await navigator.mediaDevices.enumerateDevices();const prev=$("device").value;$("device").replaceChildren(new Option("المايك الافتراضي",""));devices.filter(x=>x.kind==="audioinput"&&x.deviceId!=="default").forEach((d,i)=>$("device").append(new Option(d.label||"Mic "+(i+1),d.deviceId)));if([...$("device").options].some(o=>o.value===prev))$("device").value=prev}catch{}}
+navigator.mediaDevices?.addEventListener("devicechange",listDevices);
+function send(x){if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(x))}
+function stopAudio(){for(const s of sources){s.onended=null;try{s.stop()}catch{}}sources.clear();queueEnd=ctx?.currentTime||0;audioEnded=false}
+function finishAudio(){if(audioEnded&&sources.size===0){audioEnded=false;send({type:"playback_done",turn:seq});state("listening")}}
+function playPacket(data){
+  const dv=new DataView(data);if(data.byteLength<6||dv.getUint32(0,true)!==seq||!ctx)return;
+  const pcm=new Int16Array(data,4),buffer=ctx.createBuffer(1,pcm.length,24000),out=buffer.getChannelData(0);
+  for(let i=0;i<pcm.length;i++)out[i]=pcm[i]/32768;
+  const s=ctx.createBufferSource();s.buffer=buffer;s.connect(ctx.destination);
+  const at=Math.max(queueEnd,ctx.currentTime+.035);queueEnd=at+buffer.duration;
+  const current=seq;sources.add(s);s.onended=()=>{sources.delete(s);if(seq===current)finishAudio()};
+  s.start(at);
+  if(!heard&&turnStarted!==null){heard=true;metrics({playback_ms:Math.round(performance.now()-turnStarted+(at-ctx.currentTime)*1000)})}
+}
+function onMessage(e){
+  if(typeof e.data!=="string"){playPacket(e.data);return}
+  const m=JSON.parse(e.data);
+  if(m.type==="connected"){render(m.profile);$("connectionText").textContent=m.mock?"اختبار تقني — صوت تشخيصي":"WebSocket متصل · المايك مستمر";return}
+  if(m.turn<seq)return;
+  if(m.turn>seq){stopAudio();seq=m.turn;clearMetrics()}
+  switch(m.type){
+    case "interrupt":stopAudio();clearMetrics();break;
+    case "status":state(m.state);if(m.state==="transcribing"||m.state==="thinking"&&turnStarted===null)turnStarted=performance.now();break;
+    case "assistant":message("assistant",m.text);break;
+    case "user":message("user",m.text);break;
+    case "profile":render(m.profile);break;
+    case "metrics":metrics(m.values);break;
+    case "audio_start":stopAudio();break;
+    case "audio_end":audioEnded=true;finishAudio();break;
+    case "error":stopAudio();state("listening");error(m.message);break;
+  }
+}
+function uiCall(on,voice=true){$("callBtn").textContent=on?"إنهاء المكالمة":"ابدأ المكالمة";$("callBtn").classList.toggle("danger",on);$("muteBtn").disabled=!on||!voice;$("interruptBtn").disabled=!on;$("textInput").disabled=!on;$("sendBtn").disabled=!on;$("device").disabled=on;$("textCall").disabled=on;$("socketStatus").classList.toggle("green",on)}
+async function startCall(voice=true){
+  if(starting||ws)return;starting=true;closing=false;$("callBtn").disabled=true;$("textCall").disabled=true;clearMetrics();
+  try{
+    ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+    if(voice){
+      if(!navigator.mediaDevices?.getUserMedia||!ctx.audioWorklet)throw new Error("افتح localhost بمتصفح Chrome أو Edge لدعم المايك.");
+      stream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:$("device").value?{exact:$("device").value}:undefined,channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+      await ctx.audioWorklet.addModule("/assets/pcm-worklet.js");
+      source=ctx.createMediaStreamSource(stream);worklet=new AudioWorkletNode(ctx,"pcm-capture");silent=ctx.createGain();silent.gain.value=0;source.connect(worklet).connect(silent).connect(ctx.destination);
+      worklet.port.onmessage=e=>{if(!muted&&ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<64000)ws.send(e.data)};
+      await listDevices();
+    }
+    seq=0;muted=false;ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");ws.binaryType="arraybuffer";
+    ws.onmessage=onMessage;
+    ws.onopen=()=>{uiCall(true,voice);$("callBtn").disabled=false;state("listening");callStarted=Date.now();timer=setInterval(()=>{const s=Math.floor((Date.now()-callStarted)/1000);$("callTimer").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")},250)};
+    ws.onerror=()=>error("تعذر اتصال WebSocket.");
+    ws.onclose=()=>{if(!closing)error("انتهى الاتصال بالخادم.");stopCall()};
+  }catch(e){error(e.message);await stopCall()}
+  finally{starting=false;$("callBtn").disabled=false;if(!ws)$("textCall").disabled=false}
+}
+async function stopCall(){
+  if(closing)return;closing=true;
+  if(ws){ws.onclose=null;ws.close();ws=null}
+  stopAudio();if(timer)clearInterval(timer);timer=null;
+  if(worklet){worklet.port.onmessage=null;worklet.disconnect();worklet=null}
+  source?.disconnect();silent?.disconnect();source=null;silent=null;
+  stream?.getTracks().forEach(t=>t.stop());stream=null;
+  if(ctx){try{await ctx.close()}catch{}ctx=null}
+  $("muteBtn").textContent="كتم المايك";muted=false;uiCall(false);$("callTimer").textContent="00:00";$("connectionText").textContent="جاهز للاتصال";state("idle");closing=false;
+}
+$("callBtn").onclick=()=>ws?stopCall():startCall(true);$("textCall").onclick=()=>startCall(false);
+$("muteBtn").onclick=()=>{muted=!muted;$("muteBtn").textContent=muted?"تشغيل المايك":"كتم المايك";if(muted){send({type:"interrupt"});stopAudio()}};
+$("interruptBtn").onclick=()=>{stopAudio();send({type:"interrupt"})};
+$("textForm").onsubmit=e=>{e.preventDefault();const text=$("textInput").value.trim();if(!text||ws?.readyState!==WebSocket.OPEN)return;stopAudio();send({type:"text",text});$("textInput").value=""};
+window.addEventListener("pagehide",()=>{if(ws)ws.close();stream?.getTracks().forEach(t=>t.stop())});
+(async()=>{try{const h=await api("/api/health");$("serverBadge").classList.add("online");$("serverBadge").lastChild.textContent=h.mock?" وضع الاختبار":" جاهز · محلي";$("sttLabel").textContent="Whisper "+h.stt; if(h.mock)$("serverBadge").classList.add("warn")}catch{error("الخادم مش جاهز")}try{render(await api("/api/profile"),true)}catch{}listDevices()})();

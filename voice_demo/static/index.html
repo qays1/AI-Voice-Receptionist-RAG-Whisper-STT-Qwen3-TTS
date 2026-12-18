@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="brand-icon">ن</span><div><b>نور</b><small>دار عمّان · حجوزات المطعم</small></div></div>
+  <div class="top-actions"><span id="serverBadge" class="pill"><i></i> جاري الاتصال</span><button id="logout" class="ghost" hidden>خروج</button></div>
+</header>
+<main>
+  <section id="login" class="welcome panel">
+    <div class="intro"><p class="eyebrow">دار عمّان</p><h1>أهلين وسهلين.</h1><p>احكي مع نور واحجز طاولتك باللهجة الأردنية.</p></div>
+    <form id="loginForm">
+      <label for="name">اسم الملف التجريبي</label><input id="name" maxlength="60" required placeholder="مثلاً قيس" autocomplete="off">
+      <label for="gender">طريقة المخاطبة</label><select id="gender"><option value="unknown">محايدة</option><option value="male">مذكر</option><option value="female">مؤنث</option></select>
+      <button type="submit" class="primary">دخول</button>
+      <p class="small">ملفات تجريبية محفوظة محلياً، بدون كلمة مرور أو حجز حقيقي.</p>
+      <div class="samples"><button type="button" class="sample" data-name="أحمد" data-gender="male"><b>أحمد</b><small>عميل سابق · حجز موجود</small></button><button type="button" class="sample" data-name="ليان" data-gender="female"><b>ليان</b><small>ملف جديد · بدون حجز</small></button></div>
+    </form>
+  </section>
+  <div id="workspace" hidden>
+    <div class="heading"><div><h1 id="welcomeText">أهلين</h1><p>احكي بشكل طبيعي، حتى لو بدك تقاطع نور وهي بتحكي.</p></div><span id="visitBadge" class="pill"></span></div>
+    <div class="layout">
+      <section class="panel call-panel" aria-label="المكالمة">
+        <div class="panel-head"><div><h2>المكالمة المباشرة</h2><small id="connectionText">جاهز للاتصال</small></div><span id="callTimer" dir="ltr">00:00</span></div>
+        <div class="voice-stage">
+          <div id="orb" class="orb" data-state="idle"><div class="orb-inner"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div>
+          <h3 id="voiceState" aria-live="polite">جاهزة تحكي معك</h3><p id="voiceHint">ابدأ المكالمة واسمح باستخدام المايك</p>
+          <div class="call-controls"><button id="callBtn" class="primary">ابدأ المكالمة</button><button id="muteBtn" class="ghost" disabled>كتم المايك</button><button id="interruptBtn" class="ghost" disabled>وقف الرد</button></div>
+          <div class="device-row"><label for="device">المايك</label><select id="device"><option value="">المايك الافتراضي</option></select><button id="textCall" class="link-btn">اتصال نصي فقط</button></div>
+        </div>
+        <div class="transcript-head"><h2>المحادثة</h2><span id="sessionCount" class="muted"></span></div>
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+        <form id="textForm" class="compose"><input id="textInput" placeholder="أو اكتب رسالة للتجربة..." maxlength="1500" disabled><button id="sendBtn" type="submit" disabled>إرسال</button></form>
+      </section>
+      <aside>
+        <section class="panel memory-panel">
+          <div class="panel-head"><div><h2>ذاكرة العميل</h2><small>المعلومات المحفوظة محلياً</small></div><span class="dot green"></span></div>
+          <div class="identity"><div id="initial" class="initial"></div><div><b id="profileName"></b><small id="profileDetails"></small></div></div>
+          <div class="booking-head"><h3>الحجز الحالي</h3><span id="bookingStatus" class="pill">لا يوجد</span></div>
+          <dl id="slots" class="slots"></dl>
+          <div id="confirmed" class="confirmed" hidden></div>
+          <div class="notice" id="memoryNote"></div>
+        </section>
+        <section class="panel metrics-panel">
+          <div class="panel-head"><div><h2>أداء الصوت</h2><small>قياسات آخر رد · ms</small></div><span id="socketStatus" class="dot"></span></div>
+          <div class="metrics" dir="ltr">
+            <div><span>STT</span><b id="stt_ms">—</b></div><div><span>LLM TTFT</span><b id="llm_ttft_ms">—</b></div>
+            <div><span>LLM total</span><b id="llm_ms">—</b></div><div><span>First audio</span><b id="first_audio_ms">—</b></div>
+            <div><span>Playback start</span><b id="playback_ms">—</b></div><div><span>Generation total</span><b id="generation_total_ms">—</b></div>
+          </div>
+          <div class="pipeline" dir="ltr"><span id="sttLabel">Whisper</span><span class="arrow">→</span><span>LLM</span><span class="arrow">→</span><span>Sofelia</span></div>
+          <p class="small">First audio: من نهاية مرحلة كشف الكلام إلى أول دفعة صوت من الخادم. Playback start: وقت بدء الصوت المجدول في المتصفح.</p>
+        </section>
+      </aside>
+    </div>
+  </div>
+  <p id="error" role="alert" hidden></p>
+</main>
+<footer>مكالمة تجريبية · لا يتم تنفيذ حجوزات حقيقية</footer>
+<script src="/assets/app.js" defer></script>
+</body>
+</html>
