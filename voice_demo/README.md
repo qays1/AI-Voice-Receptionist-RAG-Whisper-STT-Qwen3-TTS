@@ -71,3 +71,12 @@ python -m unittest discover -s voice_demo/tests -v
 ```
 
 The test suite exercises state machine transitions, corrections, confirmation, persistence, number normalization, VAD, WebSocket framing and interruption. Real STT/TTS quality, acoustic echo handling, LLM extraction quality and response latency still need live validation on the target Mac. No cloud GPU is required by the default configuration, but Whisper Medium CPU latency may be significant. Production hardening would include real identity/session security, approved voice/data rights, robust audio transport/jitter handling, streaming STT, worker isolation, observability and tests with real speakers.
+
+
+### If the microphone stays in “بسمع كلامك”
+
+- Use the mic meter and select the physical microphone (prefer the built-in Mac mic or a headset over audio loopback devices). Test with headphones to reduce acoustic echo.
+- The greeting and STT/LLM/TTS generation are protected until playback starts. Acoustic barge-in starts only after a short playback guard and sustained voiced audio. The explicit **وقف الرد** button can still interrupt generation immediately.
+- A PCM turn ends after silence (`VAD_END_MS`, default 650 ms), a 12 second limit (`VAD_MAX_SECONDS`), or manually using **إرسال الكلام**. Quiet frames must also meet an RMS energy gate, so classifier hangover alone cannot keep recording forever.
+- `VAD_MIN_RMS` defaults to 220 PCM units and `VAD_BARGE_RMS` to 550. Tune these if the selected microphone is very quiet or noisy; avoid changing several parameters at once.
+- Try **اتصال نصي فقط** in a new call if the greeting is not audible. This isolates TTS/playback from the microphone. Logs now report speech start, endpoint, STT completion, and first audio ready. The transport tests exercise simulated audio, not real microphone acoustics.

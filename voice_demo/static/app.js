@@ -1,9 +1,9 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,heard=false,errorTimer=null,closing=false;
+let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,heard=false,errorTimer=null,closing=false,playbackAck=false,micFrames=0;
 const metricIds=["stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","tts_total_ms","first_audio_ms","playback_ms","generation_total_ms"];
 const states={idle:["جاهزة تحكي معك","ابدأ المكالمة واسمح باستخدام المايك"],listening:["بسمعك","احكي براحتك"],capturing:["بسمع كلامك","كمّل، لما توقف نور رح ترد"],transcribing:["بفهم كلامك","جاري تحويل الصوت لنص"],thinking:["لحظة واحدة","نور بتجهّز الرد"],synthesizing:["لحظة واحدة","جاري توليد صوت نور"],speaking:["نور بتحكي","بتقدر تقاطعها بأي وقت"]};
-function state(s){const v=states[s]||states.idle;$("orb").dataset.state=s;$("voiceState").textContent=v[0];$("voiceHint").textContent=v[1]}
+function state(s){const v=states[s]||states.idle;$("orb").dataset.state=s;$("voiceState").textContent=v[0];$("voiceHint").textContent=v[1];$("finishBtn").disabled=s!=="capturing"}
 function error(msg){clearTimeout(errorTimer);$("error").textContent=msg;$("error").hidden=false;errorTimer=setTimeout(()=>$("error").hidden=true,8500)}
 async function api(url,options={}){const r=await fetch(url,options);if(!r.ok){let msg="تعذر الاتصال";try{msg=(await r.json()).detail||msg}catch{}throw new Error(msg)}return r.json()}
 function clearMetrics(){for(const id of metricIds)$(id).textContent="—";turnStarted=null;heard=false}
@@ -32,7 +32,7 @@ $("logout").onclick=async()=>{await stopCall();try{await api("/api/logout",{meth
 async function listDevices(){if(!navigator.mediaDevices?.enumerateDevices)return;try{const devices=await navigator.mediaDevices.enumerateDevices();const prev=$("device").value;$("device").replaceChildren(new Option("المايك الافتراضي",""));devices.filter(x=>x.kind==="audioinput"&&x.deviceId!=="default").forEach((d,i)=>$("device").append(new Option(d.label||"Mic "+(i+1),d.deviceId)));if([...$("device").options].some(o=>o.value===prev))$("device").value=prev}catch{}}
 navigator.mediaDevices?.addEventListener("devicechange",listDevices);
 function send(x){if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(x))}
-function stopAudio(){for(const s of sources){s.onended=null;try{s.stop()}catch{}}sources.clear();queueEnd=ctx?.currentTime||0;audioEnded=false}
+function stopAudio(){for(const s of sources){s.onended=null;try{s.stop()}catch{}}sources.clear();queueEnd=ctx?.currentTime||0;audioEnded=false;playbackAck=false}
 function finishAudio(){if(audioEnded&&sources.size===0){audioEnded=false;send({type:"playback_done",turn:seq});state("listening")}}
 function playPacket(data){
   const dv=new DataView(data);if(data.byteLength<6||dv.getUint32(0,true)!==seq||!ctx)return;
@@ -42,6 +42,11 @@ function playPacket(data){
   const at=Math.max(queueEnd,ctx.currentTime+.035);queueEnd=at+buffer.duration;
   const current=seq;sources.add(s);s.onended=()=>{sources.delete(s);if(seq===current)finishAudio()};
   s.start(at);
+  if(!playbackAck){
+    playbackAck=true;
+    // The server enables acoustic interruption only once audio is queued for playback.
+    send({type:"playback_started",turn:seq});
+  }
   if(!heard&&turnStarted!==null){heard=true;metrics({playback_ms:Math.round(performance.now()-turnStarted+(at-ctx.currentTime)*1000)})}
 }
 function onMessage(e){
@@ -70,12 +75,21 @@ async function startCall(voice=true){
     if(voice){
       if(!navigator.mediaDevices?.getUserMedia||!ctx.audioWorklet)throw new Error("افتح localhost بمتصفح Chrome أو Edge لدعم المايك.");
       stream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:$("device").value?{exact:$("device").value}:undefined,channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-      await ctx.audioWorklet.addModule("/assets/pcm-worklet.js");
+      await ctx.audioWorklet.addModule("/assets/pcm-worklet.js?v=2");
       source=ctx.createMediaStreamSource(stream);worklet=new AudioWorkletNode(ctx,"pcm-capture");silent=ctx.createGain();silent.gain.value=0;source.connect(worklet).connect(silent).connect(ctx.destination);
-      worklet.port.onmessage=e=>{if(!muted&&ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<64000)ws.send(e.data)};
+      worklet.port.onmessage=e=>{
+        if(muted)return;
+        if(++micFrames%5===0){
+          const pcm=new Int16Array(e.data);let sum=0;
+          for(const sample of pcm)sum+=sample*sample;
+          const db=Math.max(-70,Math.round(20*Math.log10(Math.max(1,Math.sqrt(sum/pcm.length))/32768)));
+          $("micMeter").value=db+70;$("micDb").textContent=db+" dBFS";
+        }
+        if(ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<64000)ws.send(e.data)
+      };
       await listDevices();
     }
-    seq=0;muted=false;ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");ws.binaryType="arraybuffer";
+    seq=0;muted=false;micFrames=0;$("micLevel").hidden=!voice;ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");ws.binaryType="arraybuffer";
     ws.onmessage=onMessage;
     ws.onopen=()=>{uiCall(true,voice);$("callBtn").disabled=false;state("listening");callStarted=Date.now();timer=setInterval(()=>{const s=Math.floor((Date.now()-callStarted)/1000);$("callTimer").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")},250)};
     ws.onerror=()=>error("تعذر اتصال WebSocket.");
@@ -91,10 +105,11 @@ async function stopCall(){
   source?.disconnect();silent?.disconnect();source=null;silent=null;
   stream?.getTracks().forEach(t=>t.stop());stream=null;
   if(ctx){try{await ctx.close()}catch{}ctx=null}
-  $("muteBtn").textContent="كتم المايك";muted=false;uiCall(false);$("callTimer").textContent="00:00";$("connectionText").textContent="جاهز للاتصال";state("idle");closing=false;
+  $("muteBtn").textContent="كتم المايك";muted=false;$("micLevel").hidden=true;$("micMeter").value=0;$("micDb").textContent="—";uiCall(false);$("callTimer").textContent="00:00";$("connectionText").textContent="جاهز للاتصال";state("idle");closing=false;
 }
 $("callBtn").onclick=()=>ws?stopCall():startCall(true);$("textCall").onclick=()=>startCall(false);
-$("muteBtn").onclick=()=>{muted=!muted;$("muteBtn").textContent=muted?"تشغيل المايك":"كتم المايك";if(muted){send({type:"interrupt"});stopAudio()}};
+$("muteBtn").onclick=()=>{muted=!muted;$("muteBtn").textContent=muted?"تشغيل المايك":"كتم المايك";if(muted){send({type:"mic_muted"});$("micMeter").value=0;$("micDb").textContent="مكتوم"}};
+$("finishBtn").onclick=()=>send({type:"end_utterance"});
 $("interruptBtn").onclick=()=>{stopAudio();send({type:"interrupt"})};
 $("textForm").onsubmit=e=>{e.preventDefault();const text=$("textInput").value.trim();if(!text||ws?.readyState!==WebSocket.OPEN)return;stopAudio();send({type:"text",text});$("textInput").value=""};
 window.addEventListener("pagehide",()=>{if(ws)ws.close();stream?.getTracks().forEach(t=>t.stop())});

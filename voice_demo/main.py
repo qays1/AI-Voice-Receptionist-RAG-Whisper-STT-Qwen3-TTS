@@ -81,6 +81,7 @@ class Call:
     def __init__(self,ws,key,p):
         self.ws=ws;self.key=key;self.p=p;self.store=app.state.store;self.speech=app.state.speech
         self.detector=TurnDetector(MOCK);self.task=None;self.seq=0;self.lock=asyncio.Lock()
+        self.phase="processing";self.playback_at=0.0
     async def send(self,kind,seq=None,**fields):
         async with self.lock:
             await self.ws.send_json({"type":kind,"turn":self.seq if seq is None else seq,**fields})
@@ -112,10 +113,13 @@ class Call:
                 metrics["first_audio_ms"]=round((time.perf_counter()-started)*1000)
                 metrics["tts_first_ms"]=round(elapsed)
                 await self.send("metrics",seq,values=metrics)
+                print(f"[voice] First audio ready: {metrics['first_audio_ms']} ms; PCM bytes={len(pcm)}",flush=True)
+                self.phase="awaiting_playback"
                 await self.send("status",seq,state="speaking");first=False
             # Transport chunks are 100 ms PCM; play before subsequent phrases finish.
             for offset in range(0,len(pcm),4800):
                 await self.packet(seq,pcm[offset:offset+4800])
+        if first:raise RuntimeError("No speakable text")
         await self.send("audio_end",seq)
         await self.send("metrics",seq,values={**metrics,"tts_total_ms":round(tts_total),"generation_total_ms":round((time.perf_counter()-started)*1000)})
     async def greeting(self,seq,returning):
@@ -124,7 +128,8 @@ class Call:
         try:await self.speak(seq,text,t,metrics)
         except asyncio.CancelledError:raise
         except Exception as exc:
-            print("TTS error",type(exc).__name__,str(exc)[:180])
+            print("TTS error",type(exc).__name__,str(exc)[:180],flush=True)
+            self.phase="listening";self.detector.reset()
             await self.send("error",seq,message="تعذّر توليد الصوت. افحص إعدادات Sofelia في التيرمنال.")
     async def process(self,seq,pcm=None,text=None):
         started=time.perf_counter();metrics={}
@@ -133,8 +138,11 @@ class Call:
                 await self.send("status",seq,state="transcribing")
                 t=time.perf_counter();text=await asyncio.to_thread(self.speech.transcribe,pcm)
                 metrics["stt_ms"]=round((time.perf_counter()-t)*1000)
+                print(f"[voice] STT completed in {metrics['stt_ms']} ms; chars={len(text or '')}",flush=True)
             text=(text or "").strip()[:1500]
             if not text:
+                self.phase="listening";self.detector.reset()
+                print("[voice] Empty STT result",flush=True)
                 await self.send("status",seq,state="listening");return
             await self.send("user",seq,text=text)
             await self.send("status",seq,state="thinking")
@@ -151,27 +159,51 @@ class Call:
             await self.safe_speak(seq,reply,started,metrics)
         except asyncio.CancelledError:raise
         except Exception as exc:
-            print("Turn error",type(exc).__name__,str(exc)[:180])
+            self.phase="listening";self.detector.reset()
+            print("Turn error",type(exc).__name__,str(exc)[:180],flush=True)
             await self.send("error",seq,message="صار خلل بمعالجة الرد. جرّب مرة ثانية وافحص التيرمنال.")
+    async def endpoint(self,event,pcm):
+        if event=="end":
+            self.phase="processing"
+            print(f"[voice] endpoint={self.detector.reason} audio_ms={len(pcm)//32} turn={self.seq}",flush=True)
+            self.task=asyncio.create_task(self.process(self.seq,pcm=pcm))
+        elif event=="short":
+            self.phase="listening"
+            await self.send("status",state="listening")
+
     async def run(self):
         returning=self.p["visits"]>0
         self.p["visits"]+=1;self.store.put(self.key,self.p)
         await self.send("connected",profile=self.store.public(self.p),mock=MOCK)
         self.seq+=1;self.task=asyncio.create_task(self.greeting(self.seq,returning))
+        print("[voice] Call started; protecting greeting until playback",flush=True)
         while True:
-            frame=await self.ws.receive()
+            # If the browser stops delivering PCM mid-utterance, don't hang in capturing.
+            try:
+                if self.detector.active:
+                    frame=await asyncio.wait_for(self.ws.receive(),timeout=1.5)
+                else:
+                    frame=await self.ws.receive()
+            except asyncio.TimeoutError:
+                await self.endpoint(*self.detector.finish("stream_gap"))
+                continue
             if frame["type"]=="websocket.disconnect":break
             data=frame.get("bytes")
             if data is not None:
                 if len(data)!=FRAME_BYTES:continue
-                event,pcm=self.detector.feed(data)
+                # An early acoustic false positive must not cancel Whisper, the LLM,
+                # or a greeting that hasn't started playing yet.
+                if self.phase in ("processing","awaiting_playback"):continue
+                barge=self.phase=="speaking"
+                if barge and time.monotonic()-self.playback_at<.35:continue
+                event,pcm=self.detector.feed(data,barge=barge)
                 if event=="start":
+                    print(f"[voice] {'barge-in' if barge else 'speech start'} rms={self.detector.last_rms:.0f} noise={self.detector.noise:.0f}",flush=True)
+                    self.phase="capturing"
                     await self.advance()
                     await self.send("status",state="capturing")
-                elif event=="end":
-                    self.task=asyncio.create_task(self.process(self.seq,pcm=pcm))
-                elif event=="short":
-                    await self.send("status",state="listening")
+                elif event in ("end","short"):
+                    await self.endpoint(event,pcm)
             elif frame.get("text"):
                 try:
                     import json
@@ -179,11 +211,20 @@ class Call:
                     if not isinstance(msg,dict):continue
                 except ValueError:continue
                 if msg.get("type")=="text" and isinstance(msg.get("text"),str):
-                    self.detector.reset();seq=await self.advance()
+                    self.detector.reset();self.phase="processing";seq=await self.advance()
                     self.task=asyncio.create_task(self.process(seq,text=msg["text"][:1500]))
                 elif msg.get("type")=="interrupt":
-                    self.detector.reset();await self.advance();await self.send("status",state="listening")
-                elif msg.get("type")=="playback_done" and msg.get("turn")==self.seq:
+                    self.detector.reset();self.phase="listening"
+                    await self.advance();await self.send("status",state="listening")
+                elif msg.get("type") in ("end_utterance","mic_muted"):
+                    # Manual endpoint is a fallback, not a cancellation of a reply.
+                    if self.detector.active:
+                        await self.endpoint(*self.detector.finish("manual"))
+                elif msg.get("type")=="playback_started" and msg.get("turn")==self.seq and self.phase=="awaiting_playback":
+                    self.detector.reset()
+                    self.phase="speaking";self.playback_at=time.monotonic()
+                elif msg.get("type")=="playback_done" and msg.get("turn")==self.seq and self.phase in ("speaking","awaiting_playback"):
+                    self.detector.reset();self.phase="listening"
                     await self.send("status",state="listening")
 
 @app.websocket("/ws")

@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css">
+  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css?v=2">
 </head>
 <body>
 <header class="top">
@@ -28,7 +28,8 @@
         <div class="voice-stage">
           <div id="orb" class="orb" data-state="idle"><div class="orb-inner"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div>
           <h3 id="voiceState" aria-live="polite">جاهزة تحكي معك</h3><p id="voiceHint">ابدأ المكالمة واسمح باستخدام المايك</p>
-          <div class="call-controls"><button id="callBtn" class="primary">ابدأ المكالمة</button><button id="muteBtn" class="ghost" disabled>كتم المايك</button><button id="interruptBtn" class="ghost" disabled>وقف الرد</button></div>
+          <div class="call-controls"><button id="callBtn" class="primary">ابدأ المكالمة</button><button id="muteBtn" class="ghost" disabled>كتم المايك</button><button id="finishBtn" class="ghost" disabled>إرسال الكلام</button><button id="interruptBtn" class="ghost" disabled>وقف الرد</button></div>
+          <div id="micLevel" class="mic-level" hidden><span>مستوى المايك</span><progress id="micMeter" max="70" value="0"></progress><span id="micDb" dir="ltr">—</span></div>
           <div class="device-row"><label for="device">المايك</label><select id="device"><option value="">المايك الافتراضي</option></select><button id="textCall" class="link-btn">اتصال نصي فقط</button></div>
         </div>
         <div class="transcript-head"><h2>المحادثة</h2><span id="sessionCount" class="muted"></span></div>
@@ -61,6 +62,6 @@
   <p id="error" role="alert" hidden></p>
 </main>
 <footer>مكالمة تجريبية · لا يتم تنفيذ حجوزات حقيقية</footer>
-<script src="/assets/app.js" defer></script>
+<script src="/assets/app.js?v=2" defer></script>
 </body>
 </html>

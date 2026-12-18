@@ -73,7 +73,81 @@ class StateTests(unittest.TestCase):
         output=[d.feed(quiet) for _ in range(d.end_frames)]
         self.assertEqual(output[-1][0],"end");self.assertGreater(len(output[-1][1]),640*20)
 
+    def test_vad_quiet_even_if_classifier_is_stuck_true(self):
+        class AlwaysSpeech:
+            def is_speech(self, frame, rate):return True
+        d=TurnDetector(mock=True)
+        d.mock=False;d.vad=AlwaysSpeech()
+        voice=np.tile([3000,-3000],160).astype("<i2").tobytes()
+        low_noise=np.tile([40,-40],160).astype("<i2").tobytes()
+        self.assertIn("start",[d.feed(voice)[0] for _ in range(25)])
+        events=[d.feed(low_noise)[0] for _ in range(d.end_frames)]
+        self.assertEqual(events[-1],"end")
+        self.assertEqual(d.reason,"silence")
+
+    def test_vad_barge_in_requires_sustained_loud_audio(self):
+        d=TurnDetector(mock=True)
+        quiet=np.full(320,300,dtype="<i2").tobytes()
+        loud=np.full(320,3000,dtype="<i2").tobytes()
+        self.assertNotIn("start",[d.feed(quiet,barge=True)[0] for _ in range(100)])
+        self.assertNotIn("start",[d.feed(loud,barge=True)[0] for _ in range(8)])
+        self.assertIn("start",[d.feed(loud,barge=True)[0] for _ in range(10)])
+        event,pcm=d.finish("manual")
+        self.assertEqual(event,"end");self.assertTrue(pcm);self.assertFalse(d.active)
+
+    def test_vad_maximum_duration_with_continuous_noise(self):
+        d=TurnDetector(mock=True);d.max_frames=40
+        loud=np.full(320,3000,dtype="<i2").tobytes()
+        events=[d.feed(loud)[0] for _ in range(40)]
+        self.assertIn("end",events)
+        self.assertEqual(d.reason,"max_duration")
+
 class SocketTests(unittest.TestCase):
+    def test_greeting_protected_until_playback_and_real_barge_in(self):
+        import json
+        import time
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        os.environ["MOCK_MODE"]="1"
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["DEMO_STORE"]=str(Path(tmp)/"store.json")
+            from voice_demo.main import app
+            from voice_demo.speech import Speech
+            original=Speech.synthesize
+            def slow_synthesize(obj,text):
+                time.sleep(.15)
+                return original(obj,text)
+            with patch.object(Speech,"synthesize",slow_synthesize), TestClient(app) as client:
+                client.post("/api/login",json={"name":"اختبار"})
+                with client.websocket_connect("/ws") as ws:
+                    self.assertEqual(ws.receive_json()["type"],"connected")
+                    loud=np.full(320,3000,dtype="<i2").tobytes()
+                    # These frames previously cancelled the greeting before TTS returned.
+                    for _ in range(30):ws.send_bytes(loud)
+                    for _ in range(30):
+                        item=ws.receive()
+                        if item.get("bytes"):
+                            self.assertEqual(struct.unpack("<I",item["bytes"][:4])[0],1)
+                            break
+                        evt=json.loads(item["text"])
+                        self.assertNotEqual(evt["type"],"interrupt")
+                    else:self.fail("Greeting audio never arrived")
+                    ws.send_json({"type":"playback_started","turn":1})
+                    time.sleep(.45)
+                    for _ in range(25):ws.send_bytes(loud)
+                    for _ in range(40):
+                        item=ws.receive()
+                        if item.get("text"):
+                            evt=json.loads(item["text"])
+                            if evt["type"]=="interrupt":
+                                self.assertEqual(evt["turn"],2);break
+                    else:self.fail("Real barge-in was not triggered")
+                    ws.send_json({"type":"end_utterance"})
+                    for _ in range(30):
+                        item=ws.receive()
+                        if item.get("text") and json.loads(item["text"]).get("state")=="transcribing":break
+                    else:self.fail("Manual endpoint did not trigger transcription")
+    
     def test_audio_stream_interrupt_and_persistence(self):
         from fastapi.testclient import TestClient
         # Integration test uses explicit transport mock; no API key or weights.
