@@ -14,12 +14,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .dialogue import apply_turn,greeting,normalize_speech
+from .dialogue import apply_turn,greeting,normalize_speech,ask_again
 from .speech import Speech
-from .stt import STTEngine
+from .stt import STTEngine, repetitive
+from .slot_eval import record as record_slots
 from .capture import save_clip
 from .storage import Store
-from .vad import TurnDetector,FRAME_BYTES
+from .vad import TurnDetector,FRAME_BYTES,backend_name
 
 ROOT=Path(__file__).resolve().parent
 load_dotenv(ROOT/".env")
@@ -35,6 +36,8 @@ async def lifespan(app):
     app.state.speech=Speech(MOCK)
     if not MOCK and not os.getenv("OPENROUTER_API_KEY","").strip():
         raise RuntimeError("Missing OPENROUTER_API_KEY; copy voice_demo/.env.example to voice_demo/.env")
+    # Validate dependencies before reporting ready. Recurrent VAD state is per socket.
+    await asyncio.to_thread(TurnDetector, MOCK)
     await asyncio.to_thread(app.state.speech.load)
     yield
 
@@ -49,7 +52,7 @@ class Login(BaseModel):
 async def home():return FileResponse(ROOT/"static"/"index.html")
 @app.get("/api/health")
 async def health():
-    return {"ready":True,"mock":MOCK,"stt":STTEngine().label,"stt_backend":STTEngine().backend,"tts":"Sofelia-82M / Eliaa"}
+    return {"ready":True,"mock":MOCK,"vad":backend_name(MOCK),"stt":STTEngine().label,"stt_backend":STTEngine().backend,"tts":"Sofelia-82M / Eliaa"}
 @app.post("/api/login")
 async def login(body:Login,response:Response):
     store=app.state.store
@@ -82,9 +85,9 @@ def phrases(text):
         if current:yield current
 
 class Call:
-    def __init__(self,ws,key,p):
+    def __init__(self,ws,key,p,detector):
         self.ws=ws;self.key=key;self.p=p;self.store=app.state.store;self.speech=app.state.speech
-        self.detector=TurnDetector(MOCK);self.task=None;self.seq=0;self.lock=asyncio.Lock()
+        self.detector=detector;self.task=None;self.seq=0;self.lock=asyncio.Lock()
         self.phase="processing";self.playback_at=0.0;self.capture=False
     async def send(self,kind,seq=None,**fields):
         async with self.lock:
@@ -135,7 +138,15 @@ class Call:
             print("TTS error",type(exc).__name__,str(exc)[:180],flush=True)
             self.phase="listening";self.detector.reset()
             await self.send("error",seq,message="تعذّر توليد الصوت. افحص إعدادات Sofelia في التيرمنال.")
-    async def process(self,seq,pcm=None,text=None):
+    async def log_slots(self,seq,clip,endpoint,guard=""):
+        if not clip:return
+        try:
+            record_slots(clip,self.p,self.speech.stt.label,self.detector.backend,endpoint,guard)
+        except OSError:
+            await self.send("capture_error",seq,message="ما قدرنا نحفظ قياس الحجز.")
+
+    async def process(self,seq,pcm=None,text=None,endpoint=""):
+        clip=None
         started=time.perf_counter();metrics={};uncertain=False;asr=None
         try:
             if pcm is not None:
@@ -145,15 +156,28 @@ class Call:
                 metrics["stt_ms"]=round((time.perf_counter()-t)*1000)
                 print(f"[voice] STT completed in {metrics['stt_ms']} ms; chars={len(text or '')}",flush=True)
                 if self.capture and not MOCK:
-                    clip=save_clip(pcm,text or "")
-                    await self.send("capture_saved",seq,clip=clip)
+                    try:
+                        clip=save_clip(pcm,text or "")
+                        await self.send("capture_saved",seq,clip=clip)
+                    except OSError:
+                        await self.send("capture_error",seq,message="تعثّر حفظ المقطع للتقييم.")
+                # Preserve raw ASR for diagnostics. A loop, a clipped utterance or
+                # an empty decode must never reach the LLM or change the booking.
+                guard=("repetition" if repetitive(text or "") else
+                       endpoint if endpoint in {"max_duration","stream_gap"} else
+                       "empty" if not (text or "").strip() else "")
+                await self.send("asr_diagnostic",seq,raw=(text or "")[:1500],suggested="",
+                                avg_logprob=asr.avg_logprob,uncertain=uncertain or bool(guard),guard=guard)
+                if guard:
+                    await self.log_slots(seq,clip,endpoint,guard)
+                    reply=("معلش، انقطع الصوت. ممكن آخر جملة كمان مرّة؟"
+                           if guard in {"max_duration","stream_gap"} else ask_again(self.p))
+                    await self.safe_speak(seq,reply,started,metrics)
+                    return
             text=(text or "").strip()[:1500]
             if not text:
                 self.phase="listening";self.detector.reset()
-                print("[voice] Empty STT result",flush=True)
                 await self.send("status",seq,state="listening");return
-            if asr is not None:
-                await self.send("asr_diagnostic",seq,raw=text,suggested=text,avg_logprob=asr.avg_logprob,uncertain=uncertain)
             await self.send("user",seq,text=text)
             await self.send("status",seq,state="thinking")
             t=time.perf_counter()
@@ -170,6 +194,7 @@ class Call:
                                 avg_logprob=asr.avg_logprob,uncertain=uncertain)
             new,reply=apply_turn(self.p,text,result,uncertain=uncertain)
             self.p=new;self.store.put(self.key,new)
+            await self.log_slots(seq,clip,endpoint,"uncertain" if uncertain else "")
             await self.send("profile",seq,profile=self.store.public(new))
             await self.safe_speak(seq,reply,started,metrics)
         except asyncio.CancelledError:raise
@@ -181,7 +206,8 @@ class Call:
         if event=="end":
             self.phase="processing"
             print(f"[voice] endpoint={self.detector.reason} audio_ms={len(pcm)//32} turn={self.seq}",flush=True)
-            self.task=asyncio.create_task(self.process(self.seq,pcm=pcm))
+            await self.send("endpoint",reason=self.detector.reason,duration_ms=len(pcm)//32)
+            self.task=asyncio.create_task(self.process(self.seq,pcm=pcm,endpoint=self.detector.reason))
         elif event=="short":
             self.phase="listening"
             await self.send("status",state="listening")
@@ -211,7 +237,10 @@ class Call:
                 if self.phase in ("processing","awaiting_playback"):continue
                 barge=self.phase=="speaking"
                 if barge and time.monotonic()-self.playback_at<.35:continue
-                event,pcm=self.detector.feed(data,barge=barge)
+                if self.detector.backend=="silero":
+                    event,pcm=await asyncio.to_thread(self.detector.feed,data,barge)
+                else:
+                    event,pcm=self.detector.feed(data,barge=barge)
                 if event=="start":
                     print(f"[voice] {'barge-in' if barge else 'speech start'} rms={self.detector.last_rms:.0f} noise={self.detector.noise:.0f}",flush=True)
                     self.phase="capturing"
@@ -257,7 +286,7 @@ async def websocket(ws:WebSocket):
     call=None
     try:
         await ws.accept()
-        call=Call(ws,key,p)
+        call=Call(ws,key,p,await asyncio.to_thread(TurnDetector,MOCK))
         await call.run()
     except WebSocketDisconnect:pass
     finally:

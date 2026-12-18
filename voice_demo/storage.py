@@ -4,7 +4,7 @@ import os
 import secrets
 from pathlib import Path
 from datetime import timedelta
-from .dialogue import profile,today,clean_name
+from .dialogue import profile,today,clean_name,seating
 
 ROOT=Path(__file__).resolve().parent
 class Store:
@@ -43,4 +43,4 @@ class Store:
     def put(self,key,p):
         self.data["profiles"][key]=p;self.save()
     def public(self,p):
-        return {k:p[k] for k in ("name","gender","visits","turns","draft","booking","awaiting","history","seed")}
+        return {"seating":seating(p["draft"] or p["booking"] or {}), **{k:p[k] for k in ("name","gender","visits","turns","draft","booking","awaiting","history","seed")}}

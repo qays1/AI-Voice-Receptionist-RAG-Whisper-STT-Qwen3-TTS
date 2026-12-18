@@ -2,8 +2,22 @@
 import os
 from dataclasses import dataclass
 import numpy as np
+from .jo_numbers import normalize
+from .optional_asr import LEMURA, COHERE, Lemura, Cohere
 
 MLX_TURBO = "mlx-community/whisper-large-v3-turbo"
+
+def repetitive(text):
+    """Flag verbatim loops, not normal hesitation or a twice-spoken number."""
+    tokens = normalize(text).split()
+    for width in range(1, 6):
+        repeats = 6 if width == 1 else 4
+        span = width * repeats
+        for start in range(len(tokens) - span + 1):
+            if tokens[start:start+span] == tokens[start:start+width] * repeats:
+                return True
+    return False
+
 
 @dataclass
 class Transcript:
@@ -20,17 +34,24 @@ class Transcript:
 class STTEngine:
     def __init__(self, backend=None, model=None, device=None):
         self.backend = backend or os.getenv("STT_BACKEND", "whisper")
-        if self.backend not in ("whisper", "mlx"):
-            raise ValueError("STT_BACKEND must be whisper or mlx")
-        self.model_name = model or (os.getenv("MLX_MODEL", MLX_TURBO) if self.backend == "mlx" else os.getenv("WHISPER_MODEL", "medium"))
+        defaults = {"whisper": os.getenv("WHISPER_MODEL", "medium"),
+                    "mlx": os.getenv("MLX_MODEL", MLX_TURBO),
+                    "lemura": LEMURA, "cohere": COHERE}
+        if self.backend not in defaults:
+            raise ValueError("Unknown ASR backend: " + self.backend)
+        self.model_name = model or defaults[self.backend]
         self.device = device or os.getenv("STT_DEVICE", "cpu")
 
     @property
     def label(self):
-        return "MLX " + self.model_name.split("/")[-1] if self.backend == "mlx" else "Whisper " + self.model_name
+        prefix = {"mlx": "MLX", "whisper": "Whisper", "cohere": "Cohere", "lemura": "Lemura"}
+        return prefix[self.backend] + " " + self.model_name.split("/")[-1]
 
     def load(self):
-        if self.backend == "mlx":
+        if self.backend in ("lemura", "cohere"):
+            adapter = Lemura if self.backend == "lemura" else Cohere
+            self.model = adapter(self.model_name, self.device)
+        elif self.backend == "mlx":
             import mlx_whisper
             self.mlx = mlx_whisper
         else:
@@ -38,7 +59,11 @@ class STTEngine:
             self.model = whisper.load_model(self.model_name, device=self.device)
 
     def transcribe(self, pcm):
+        if self.backend == "lemura":
+            return Transcript(self.model.decode(pcm))
         x = np.frombuffer(pcm, dtype="<i2").astype(np.float32)/32768.0
+        if self.backend == "cohere":
+            return Transcript(self.model.decode(x))
         options = dict(language="ar", task="transcribe", temperature=0.0,
                        condition_on_previous_text=False, initial_prompt=None,
                        compression_ratio_threshold=2.4, no_speech_threshold=0.6)

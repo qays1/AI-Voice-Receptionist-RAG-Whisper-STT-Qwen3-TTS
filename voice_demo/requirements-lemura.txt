@@ -1,0 +1,3 @@
+# Isolated ASR evaluation only.
+numpy
+nemo_toolkit[asr]

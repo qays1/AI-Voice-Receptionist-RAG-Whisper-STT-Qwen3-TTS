@@ -21,6 +21,10 @@ function render(p,loadHistory=false){
   $("slots").replaceChildren();for(const [key,label] of [["name","الاسم"],["date","التاريخ"],["time","الوقت"],["guests","عدد الأشخاص"]]){
     const item=document.createElement("div");item.className="slot";const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=label;dd.textContent=cur[key]??"—";if(key==="date"||key==="time")dd.dir="ltr";item.append(dt,dd);$("slots").append(item);
   }
+  if(p.seating){
+    const item=document.createElement("div"),dt=document.createElement("dt"),dd=document.createElement("dd");
+    item.className="slot";dt.textContent="ترتيب القعدة";dd.textContent=p.seating;item.append(dt,dd);$("slots").append(item);
+  }
   $("confirmed").hidden=!(b&&hasDraft);if(b&&hasDraft)$("confirmed").textContent="الحجز السابق لسه مؤكد: "+b.name+" · "+b.date+" · "+b.time+" · "+b.guests+" أشخاص";
   $("memoryNote").textContent="معلوماتك محفوظة بهذا الملف، حتى لو سكّرت الصفحة ورجعت.";
   if(loadHistory)history(p);
@@ -28,7 +32,9 @@ function render(p,loadHistory=false){
 async function signIn(name,gender){try{const p=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,gender})});render(p,true)}catch(e){error(e.message)}}
 $("loginForm").addEventListener("submit",e=>{e.preventDefault();signIn($("name").value,$("gender").value)});
 document.querySelectorAll(".sample").forEach(b=>b.onclick=()=>signIn(b.dataset.name,b.dataset.gender));
-$("logout").onclick=async()=>{await stopCall();try{await api("/api/logout",{method:"POST"});profile=null;$("workspace").hidden=true;$("login").hidden=false;$("logout").hidden=true}catch(e){error(e.message)}};
+$("logout").onclick=async()=>{await stopCall();try{await api("/api/logout",{method:"POST"});profile=null;clearMetrics();$("messages").replaceChildren();
+  for(const id of ["rawTranscript","correctedTranscript","asrConfidence","endpointInfo"])$(id).textContent="—";
+  $("workspace").hidden=true;$("login").hidden=false;$("logout").hidden=true}catch(e){error(e.message)}};
 async function listDevices(){if(!navigator.mediaDevices?.enumerateDevices)return;try{const devices=await navigator.mediaDevices.enumerateDevices();const prev=$("device").value;$("device").replaceChildren(new Option("المايك الافتراضي",""));devices.filter(x=>x.kind==="audioinput"&&x.deviceId!=="default").forEach((d,i)=>$("device").append(new Option(d.label||"Mic "+(i+1),d.deviceId)));if([...$("device").options].some(o=>o.value===prev))$("device").value=prev}catch{}}
 navigator.mediaDevices?.addEventListener("devicechange",listDevices);
 function send(x){if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(x))}
@@ -62,9 +68,20 @@ function onMessage(e){
     case "user":message("user",m.text);break;
     case "profile":render(m.profile);break;
     case "metrics":metrics(m.values);break;
+    case "endpoint":{
+      const reason={silence:"سكوت",manual:"إرسال يدوي",max_duration:"وصل حدّ التسجيل",stream_gap:"انقطاع الصوت"}[m.reason] || m.reason;
+      $("endpointInfo").textContent="آخر مقطع · "+(m.duration_ms/1000).toFixed(2)+" ثانية · "+reason;
+      break;
+    }
+    case "capture_error":$("captureInfo").textContent=m.message;break;
     case "asr_diagnostic":
       $("rawTranscript").textContent=m.raw;
-      $("correctedTranscript").textContent=m.suggested;
+      $("correctedTranscript").textContent=m.suggested||"—";
+      if(m.guard){
+        const reason={repetition:"تكرار غير طبيعي",empty:"تفريغ فارغ",max_duration:"بلوغ الحد الزمني",stream_gap:"انقطاع الصوت"}[m.guard];
+        $("asrConfidence").textContent=reason+" · طلبنا إعادة الكلام وحافظنا على الحجز";
+        break;
+      }
       $("asrConfidence").textContent=(m.uncertain?"إشارة عدم يقين · ":"")+(m.avg_logprob===null?"لا تتوفر إحصائية":("Average log probability: "+m.avg_logprob.toFixed(2)));
       break;
     case "capture_state":$("captureInfo").textContent=m.enabled?"مفعّل: المقاطع محفوظة محلياً فقط.":"غير مفعّل.";break;
@@ -121,4 +138,4 @@ $("finishBtn").onclick=()=>send({type:"end_utterance"});
 $("interruptBtn").onclick=()=>{stopAudio();send({type:"interrupt"})};
 $("textForm").onsubmit=e=>{e.preventDefault();const text=$("textInput").value.trim();if(!text||ws?.readyState!==WebSocket.OPEN)return;stopAudio();send({type:"text",text});$("textInput").value=""};
 window.addEventListener("pagehide",()=>{if(ws)ws.close();stream?.getTracks().forEach(t=>t.stop())});
-(async()=>{try{const h=await api("/api/health");$("serverBadge").classList.add("online");$("serverBadge").lastChild.textContent=h.mock?" وضع الاختبار":" جاهز · محلي";$("sttLabel").textContent=h.stt; $("devModel").textContent="المودل الحالي: "+h.stt; if(h.mock)$("serverBadge").classList.add("warn")}catch{error("الخادم مش جاهز")}try{render(await api("/api/profile"),true)}catch{}listDevices()})();
+(async()=>{try{const h=await api("/api/health");$("serverBadge").classList.add("online");$("serverBadge").lastChild.textContent=h.mock?" وضع الاختبار":" جاهز · محلي";$("sttLabel").textContent=h.stt; $("devModel").textContent="المودل الحالي: "+h.stt+" · VAD "+h.vad; if(h.mock)$("serverBadge").classList.add("warn")}catch{error("الخادم مش جاهز")}try{render(await api("/api/profile"),true)}catch{}listDevices()})();

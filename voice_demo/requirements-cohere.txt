@@ -1,0 +1,10 @@
+# Isolated ASR evaluation only. See Rlamas/Cohere-Jordanian-Dialect.
+transformers==5.13.0
+torch
+numpy
+huggingface_hub
+soundfile
+librosa
+sentencepiece
+protobuf
+accelerate

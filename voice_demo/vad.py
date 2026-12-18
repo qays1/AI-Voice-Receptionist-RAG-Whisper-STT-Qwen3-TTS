@@ -5,20 +5,64 @@ import numpy as np
 
 FRAME_BYTES = 640
 
+def backend_name(mock=False):
+    return "energy" if mock else os.getenv("VAD_BACKEND", "webrtc").strip().lower()
+
+
+class SileroStream:
+    """One recurrent state per call. Bridge 20 ms transport to contiguous 32 ms windows."""
+    def __init__(self, threshold):
+        if not 0 < threshold < 1:
+            raise ValueError("SILERO_THRESHOLD must be between 0 and 1")
+        try:
+            import torch
+            from silero_vad import load_silero_vad
+        except ImportError as exc:
+            raise RuntimeError("Install voice_demo/requirements-silero.txt or use VAD_BACKEND=webrtc") from exc
+        self.torch = torch
+        self.threshold = threshold
+        self.model = load_silero_vad()
+        self.reset()
+
+    def reset(self):
+        self.model.reset_states()
+        self.pending = bytearray()
+        self.probability = 0.0
+
+    def is_speech(self, frame, rate):
+        if rate != 16000:
+            raise ValueError("Expected 16 kHz")
+        self.pending.extend(frame)
+        while len(self.pending) >= 1024:
+            samples = np.frombuffer(self.pending[:1024], dtype="<i2").astype(np.float32)/32768.0
+            del self.pending[:1024]
+            with self.torch.inference_mode():
+                self.probability = float(self.model(self.torch.from_numpy(samples), rate).item())
+        # Reuse only the last decision until a whole new window is available.
+        return self.probability >= self.threshold
+
+
 class TurnDetector:
-    def __init__(self, mock=False):
+    def __init__(self, mock=False, backend=None):
         self.mock = mock
         self.end_frames = max(15, int(os.getenv("VAD_END_MS", "650")) // 20)
         self.max_frames = max(self.end_frames + 20, int(float(os.getenv("VAD_MAX_SECONDS", "12")) * 50))
         self.min_rms = max(40.0, float(os.getenv("VAD_MIN_RMS", "220")))
         self.barge_rms = max(self.min_rms, float(os.getenv("VAD_BARGE_RMS", "550")))
-        if not mock:
+        self.backend = "energy" if mock else backend or backend_name()
+        if self.backend == "webrtc":
             import webrtcvad
             self.vad = webrtcvad.Vad(int(os.getenv("VAD_MODE", "2")))
+        elif self.backend == "silero":
+            self.vad = SileroStream(float(os.getenv("SILERO_THRESHOLD", "0.5")))
+        elif not mock:
+            raise ValueError("VAD_BACKEND must be webrtc or silero")
         self.noise = self.min_rms / 3
         self.reset()
 
     def reset(self):
+        if self.backend == "silero":
+            self.vad.reset()
         self.preroll = collections.deque(maxlen=20)
         self.flags = collections.deque(maxlen=18)
         self.active = False

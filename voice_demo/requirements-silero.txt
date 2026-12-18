@@ -1,0 +1,2 @@
+# Optional live VAD, uses the existing PyTorch installation.
+silero-vad>=6,<7

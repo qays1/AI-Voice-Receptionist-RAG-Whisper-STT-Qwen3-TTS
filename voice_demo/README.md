@@ -37,7 +37,7 @@ The exact model is [hamdallah/Sofelia-TTS-82M](https://huggingface.co/hamdallah/
 ## Architecture and latency
 
 - Browser AudioWorklet captures mono PCM16, downsampling to 16 kHz, and sends 20 ms frames over the same-origin WebSocket.
-- Server WebRTC VAD: 300 ms pre-roll, four voiced frames to start, configurable end silence (650 ms default), short false-trigger rejection. Recording remains active while the assistant plays. Browser echo cancellation helps, but speaker feedback can still produce false barge-ins.
+- WebRTC VAD uses 400 ms of buffered audio, five voiced frames out of seven to start and 14 out of 18 during playback. End silence defaults to 650 ms rounded down to 20 ms frames. Recording remains active while the assistant plays. Browser echo cancellation helps, but speaker feedback can still produce false barge-ins.
 - Whisper Medium transcribes a completed utterance asynchronously. This is endpointed STT, **not incremental Whisper transcription**. Arabic is specified; code-switch accuracy needs real audio testing.
 - The LLM uses streaming SSE JSON. Only the validated complete JSON updates reservation state and generates the response, avoiding spoken claims based on partial JSON. First-token latency is measured, but partial JSON is not read aloud.
 - Sofelia is loaded once. Complete spoken clauses are synthesized one at a time and streamed as 24 kHz PCM16 in 100 ms WebSocket packets. The browser schedules the audio immediately and can play the prior clause while generating the next. This is clause-level streaming, not native token-level TTS.
@@ -94,7 +94,7 @@ The live call and benchmark use the same ASR decoder configuration. The default 
    ```
    The first startup can download weights; if this fails, return to the original CPU command.
 4. Expand **Developer mode** to see the raw transcript, the LLM's suggested spelling (not used as an ASR reference or silently substituted), and the heuristic log probability. It is not a calibrated confidence.
-5. If you want a task-specific benchmark, enable the local recording checkbox for your own voice. Speak 10–30 varied utterances; `benchmark_prompts.tsv` contains 30 original examples. Each completed voice turn saves its exact endpointed PCM and a manifest row. Capture is off by default, ends with the call, and is never uploaded by this recording feature. Do not record others without permission.
+5. If you want a task-specific benchmark, enable the local recording checkbox for your own voice. Use varied utterances from the 45 prompts in `benchmark_prompts.tsv`. Each completed voice turn saves its exact endpointed PCM and a manifest row. Capture is off by default, ends with the call, and is never uploaded by this recording feature. Do not record others without permission.
 6. Stop the server. Listen and label the actual words manually (the raw prediction is not accepted as ground truth):
    ```bash
    python -m voice_demo.label_clips
@@ -113,3 +113,79 @@ The reservation logic conservatively requires an explicit affirmative in the raw
 Optional `TTS_SPEED=1.0` keeps the original voice tempo; tune it based on listening (e.g. 0.95). Short fillers are now kept with their following sentence instead of synthesizing each comma-separated fragment individually. This may increase first-phrase synthesis time slightly but reduces prosody resets.
 
 References: [OpenAI Whisper](https://github.com/openai/whisper), [Apple MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper), [MLX Turbo weights](https://huggingface.co/mlx-community/whisper-large-v3-turbo), [Casablanca](https://huggingface.co/datasets/UBC-NLP/Casablanca).
+
+## A live test for larger groups
+
+The demo assumes one table for 1–20 guests, two adjacent tables for 21–40, and no reservations outside that range. These are fictional constraints. Noor reads the arrangement in the summary. A clear affirmative is required after the latest summary. A correction keeps the old confirmed reservation intact until the guest reconfirms. A side question breaks the immediate confirmation sequence.
+
+Try this sequence on a fresh synthetic profile. Watch the time and party size separately.
+
+| Caller | What to check |
+| --- | --- |
+| قديش أكبر طاولة عندكم بتسع؟ | Explains capacity without opening a reservation. |
+| بدي أحجز لبكرا | Asks for a missing field. |
+| ثمانية ونص المسا | Time becomes 20:30. |
+| ثنين وعشرين | Offers two tables and continues collecting the name. |
+| باسم ليان خليل | Reads back the name, date, time, count and arrangement. |
+| Interrupt with «لحظة، sorry، خليهم تمنتعش شخص» | Playback stops. The proposal switches to one table for 18. |
+| تمام أكّدي الحجز | Confirms the revised proposal only. |
+| End the call and return to the same profile | The greeting recalls the confirmed reservation. |
+
+Developer mode shows the active decoder, VAD, last clip duration, endpoint reason and raw transcript. Empty text, runaway repetition (six identical tokens or four identical 2–5 token phrases), a stream gap and a maximum-duration cutoff trigger a request to repeat before any LLM call or booking update. This heuristic can miss plausible hallucinations. Listen to the audio and check the fields.
+
+## Rescore existing clips without loading any model
+
+```bash
+python -m voice_demo.benchmark --rescore voice_demo/data/benchmark_results/per_clip.csv
+```
+
+The command writes `voice_demo/data/benchmark_rescored/`. It never removes looped predictions from WER. A number written in multiple words can change the denominator when collapsed, so number-normalized WER can increase. The saved inference times are reused.
+
+- `number_wer_pct` measures word errors after rewriting common Arabic and English cardinals and digits. It preserves repeated numbers.
+- `number_exact_pct` counts identical ordered numeric token sequences among clips with recognized numeric tokens in the human reference. `number_clips` is its denominator. `extra_number_clips` reports numeric insertions on references without numbers. A lexical match on eight in «ثمانية ونص» cannot certify the half hour. Check the slot evaluation for that.
+- `repetition_flags` counts possible loops. The original normalized and raw WER/CER stay visible. A failed clip prevents aggregate ranking for its model.
+- `--rescore` accepts multiple `per_clip.csv` files from isolated runs. It requires identical clip IDs and references. Use the same audio files, machine and device if comparing latency. Existing CSV files cannot prove waveform identity.
+
+## Evaluate the booking after a turn
+
+Opt-in recording also writes `voice_demo/data/benchmark_capture/slots.csv` with the active draft or confirmed fields after a processed voice turn. It contains names and times. Only use synthetic details, keep the files private and stop the server before editing. No historical slots are inferred from old transcripts. A call interrupted before the state update may have audio without a slot row.
+
+Listen to the clip and use the preceding conversation to label `expected_name`, `expected_date` (YYYY-MM-DD), `expected_time` (HH:MM), `expected_guests` (digits) and `expected_status` (`empty`, `draft`, `awaiting`, `confirmed`). Use `-` for an explicitly empty field. Blank means unscored. Mark each reviewed row `human_verified=yes` independently of the transcript manifest, then run
+
+```bash
+python -m voice_demo.slot_eval
+```
+
+This reports per-field matches by model and VAD. `all_fields` requires all five labels. The evaluator normalizes name spelling and compares other fields exactly. A correctly preserved prior value counts if it is the expected state. This measures the full live pipeline, including dialogue logic.
+
+## Optional VAD comparison
+
+WebRTC remains the default. Install [Silero](https://github.com/snakers4/silero-vad) only to try the alternate detector. The adapter keeps separate recurrent state per call and accumulates 320-sample packets into continuous 512-sample windows at 16 kHz. Tune `SILERO_THRESHOLD` from 0.5 only after listening. The existing energy and barge-in gates apply to both detectors.
+
+```bash
+python -m pip install -r voice_demo/requirements-silero.txt
+python -m voice_demo.vad_replay --backends webrtc silero
+STT_BACKEND=mlx VAD_BACKEND=silero python -m uvicorn voice_demo.main:app --host 127.0.0.1 --port 8001
+```
+
+Replay reads the verified manifest and appends silence to each clip. CSVs under `voice_demo/data/vad_replay/` show missed and split segments and duration cutoffs. Times are relative to the file start. Replay cannot reconstruct previously clipped phonemes or measure end-of-speech latency without labeled boundaries. Test live with the same mic and headset, including an interruption. Revert with `VAD_BACKEND=webrtc`.
+
+## Optional ASR experiments
+
+Keep these experiments separate from the working demo. Run the commands below from the project root. The [Cohere Jordanian fine-tune](https://huggingface.co/Rlamas/Cohere-Jordanian-Dialect) specifies Transformers 5.13.0 and asks users to accept the base model terms and authenticate with a read token before loading. [Lemura Arabic ASR Lite](https://huggingface.co/lemuralabs/lemura-arabic-asr-lite) uses NeMo. A compatible Linux environment may be needed for NeMo. Neither adapter is a claim of measured accuracy or Apple Silicon support.
+
+```bash
+M=voice_demo/data/benchmark_capture/manifest.csv
+python3.11 -m venv /tmp/noor-cohere
+/tmp/noor-cohere/bin/python -m pip install -r voice_demo/requirements-cohere.txt
+/tmp/noor-cohere/bin/hf auth login
+/tmp/noor-cohere/bin/python -m voice_demo.benchmark --manifest "$M" --models cohere --output voice_demo/data/cohere_run
+
+python3.11 -m venv /tmp/noor-lemura
+/tmp/noor-lemura/bin/python -m pip install -r voice_demo/requirements-lemura.txt
+/tmp/noor-lemura/bin/python -m voice_demo.benchmark --manifest "$M" --models lemura --output voice_demo/data/lemura_run
+
+python -m voice_demo.benchmark --rescore voice_demo/data/benchmark_results/per_clip.csv voice_demo/data/cohere_run/per_clip.csv voice_demo/data/lemura_run/per_clip.csv
+```
+
+For a local NeMo archive use `--models lemura:/absolute/path/asr_final.nemo`. Lemura timings include temporary WAV serialization. If a model fails to load the command exits nonzero after saving the errors. Check the individual model cards, dependencies and use terms before evaluation.
