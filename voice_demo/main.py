@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from .dialogue import apply_turn,greeting,normalize_speech
 from .speech import Speech
+from .stt import STTEngine
+from .capture import save_clip
 from .storage import Store
 from .vad import TurnDetector,FRAME_BYTES
 
@@ -47,7 +49,7 @@ class Login(BaseModel):
 async def home():return FileResponse(ROOT/"static"/"index.html")
 @app.get("/api/health")
 async def health():
-    return {"ready":True,"mock":MOCK,"stt":os.getenv("WHISPER_MODEL","medium"),"tts":"Sofelia-82M / Eliaa"}
+    return {"ready":True,"mock":MOCK,"stt":STTEngine().label,"stt_backend":STTEngine().backend,"tts":"Sofelia-82M / Eliaa"}
 @app.post("/api/login")
 async def login(body:Login,response:Response):
     store=app.state.store
@@ -67,12 +69,14 @@ async def logout(request:Request,response:Response):
     return {"ok":True}
 
 def phrases(text):
-    # Complete clauses bound first-audio latency and protect phoneme context.
-    parts=re.split(r"(?<=[.!؟?!،؛])\s+",normalize_speech(text))
-    for part in parts:
+    # Keep short interjections attached to the following clause: synthesizing
+    # "تمام،" alone can produce an unnatural reset in prosody.
+    text=normalize_speech(text)
+    sentences=re.split(r"(?<=[.!؟?!])\s+",text)
+    for sentence in sentences:
         current=""
-        for word in part.split():
-            if current and len(current)+len(word)>85:
+        for word in sentence.split():
+            if current and len(current)+len(word)+1>100:
                 yield current;current=word
             else:current=(current+" "+word).strip()
         if current:yield current
@@ -81,7 +85,7 @@ class Call:
     def __init__(self,ws,key,p):
         self.ws=ws;self.key=key;self.p=p;self.store=app.state.store;self.speech=app.state.speech
         self.detector=TurnDetector(MOCK);self.task=None;self.seq=0;self.lock=asyncio.Lock()
-        self.phase="processing";self.playback_at=0.0
+        self.phase="processing";self.playback_at=0.0;self.capture=False
     async def send(self,kind,seq=None,**fields):
         async with self.lock:
             await self.ws.send_json({"type":kind,"turn":self.seq if seq is None else seq,**fields})
@@ -132,18 +136,24 @@ class Call:
             self.phase="listening";self.detector.reset()
             await self.send("error",seq,message="تعذّر توليد الصوت. افحص إعدادات Sofelia في التيرمنال.")
     async def process(self,seq,pcm=None,text=None):
-        started=time.perf_counter();metrics={}
+        started=time.perf_counter();metrics={};uncertain=False;asr=None
         try:
             if pcm is not None:
                 await self.send("status",seq,state="transcribing")
-                t=time.perf_counter();text=await asyncio.to_thread(self.speech.transcribe,pcm)
+                t=time.perf_counter();asr=await asyncio.to_thread(self.speech.transcribe_result,pcm)
+                text=asr.text;uncertain=asr.uncertain
                 metrics["stt_ms"]=round((time.perf_counter()-t)*1000)
                 print(f"[voice] STT completed in {metrics['stt_ms']} ms; chars={len(text or '')}",flush=True)
+                if self.capture and not MOCK:
+                    clip=save_clip(pcm,text or "")
+                    await self.send("capture_saved",seq,clip=clip)
             text=(text or "").strip()[:1500]
             if not text:
                 self.phase="listening";self.detector.reset()
                 print("[voice] Empty STT result",flush=True)
                 await self.send("status",seq,state="listening");return
+            if asr is not None:
+                await self.send("asr_diagnostic",seq,raw=text,suggested=text,avg_logprob=asr.avg_logprob,uncertain=uncertain)
             await self.send("user",seq,text=text)
             await self.send("status",seq,state="thinking")
             t=time.perf_counter()
@@ -153,7 +163,12 @@ class Call:
             result=await self.speech.plan(self.p,text,on_token)
             metrics["llm_ms"]=round((time.perf_counter()-t)*1000)
             if seq!=self.seq:return
-            new,reply=apply_turn(self.p,text,result)
+            if asr is not None:
+                suggestion=result.get("heard_text")
+                suggestion=suggestion.strip()[:1500] if isinstance(suggestion,str) else text
+                await self.send("asr_diagnostic",seq,raw=text,suggested=suggestion or text,
+                                avg_logprob=asr.avg_logprob,uncertain=uncertain)
+            new,reply=apply_turn(self.p,text,result,uncertain=uncertain)
             self.p=new;self.store.put(self.key,new)
             await self.send("profile",seq,profile=self.store.public(new))
             await self.safe_speak(seq,reply,started,metrics)
@@ -213,6 +228,9 @@ class Call:
                 if msg.get("type")=="text" and isinstance(msg.get("text"),str):
                     self.detector.reset();self.phase="processing";seq=await self.advance()
                     self.task=asyncio.create_task(self.process(seq,text=msg["text"][:1500]))
+                elif msg.get("type")=="capture_opt_in":
+                    self.capture=msg.get("enabled") is True and not MOCK
+                    await self.send("capture_state",enabled=self.capture)
                 elif msg.get("type")=="interrupt":
                     self.detector.reset();self.phase="listening"
                     await self.advance();await self.send("status",state="listening")

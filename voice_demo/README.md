@@ -80,3 +80,36 @@ The test suite exercises state machine transitions, corrections, confirmation, p
 - A PCM turn ends after silence (`VAD_END_MS`, default 650 ms), a 12 second limit (`VAD_MAX_SECONDS`), or manually using **إرسال الكلام**. Quiet frames must also meet an RMS energy gate, so classifier hangover alone cannot keep recording forever.
 - `VAD_MIN_RMS` defaults to 220 PCM units and `VAD_BARGE_RMS` to 550. Tune these if the selected microphone is very quiet or noisy; avoid changing several parameters at once.
 - Try **اتصال نصي فقط** in a new call if the greeting is not audible. This isolates TTS/playback from the microphone. Logs now report speech start, endpoint, STT completion, and first audio ready. The transport tests exercise simulated audio, not real microphone acoustics.
+
+
+## Compare speech recognition on your Apple Silicon Mac
+
+The live call and benchmark use the same ASR decoder configuration. The default remains CPU Whisper Medium (known working setup). MLX is optional and uses Apple's Metal-oriented runtime. OpenAI's Turbo is based on Large-v3; actual Jordanian accuracy and local latency must be measured rather than inferred from English/A100 speed figures.
+
+1. Stop the server and activate the existing environment.
+2. Install the optional MLX adapter: `python -m pip install mlx-whisper`.
+3. To try it live, start with an environment override (preserves your existing .env):
+   ```bash
+   STT_BACKEND=mlx MLX_MODEL=mlx-community/whisper-large-v3-turbo python -m uvicorn voice_demo.main:app --host 127.0.0.1 --port 8001
+   ```
+   The first startup can download weights; if this fails, return to the original CPU command.
+4. Expand **Developer mode** to see the raw transcript, the LLM's suggested spelling (not used as an ASR reference or silently substituted), and the heuristic log probability. It is not a calibrated confidence.
+5. If you want a task-specific benchmark, enable the local recording checkbox for your own voice. Speak 10–30 varied utterances; `benchmark_prompts.tsv` contains 30 original examples. Each completed voice turn saves its exact endpointed PCM and a manifest row. Capture is off by default, ends with the call, and is never uploaded by this recording feature. Do not record others without permission.
+6. Stop the server. Listen and label the actual words manually (the raw prediction is not accepted as ground truth):
+   ```bash
+   python -m voice_demo.label_clips
+   ```
+7. Run the comparison on identical verified audio:
+   ```bash
+   python -m voice_demo.benchmark --manifest voice_demo/data/benchmark_capture/manifest.csv --models whisper:medium mlx:mlx-community/whisper-large-v3-turbo
+   ```
+   Add `whisper:turbo` or `whisper:large-v3` to compare the CPU variants if you have enough memory and disk space. Models are loaded sequentially; initial downloads and one warm-up are excluded from inference timing.
+8. Review `voice_demo/data/benchmark_results/summary.csv` and `per_clip.csv`. The report includes corpus-weighted normalized and raw WER/CER, p50/p95 latency, RTF and errors. Incomplete models have no comparable aggregate score. Review names, times, and party size manually in the per-clip output too. With 10–30 clips these are pilot results, not a representative population estimate.
+
+You can also supply an existing local manifest with `audio_path`, `reference_transcript`, and `human_verified=yes`; paths are relative to the manifest. Only verified test clips are scored. Casablanca provides dialect coverage but declares CC BY-NC-ND 4.0, so use your own authorized recordings for this freelance assessment unless you have permission.
+
+The reservation logic conservatively requires an explicit affirmative in the raw transcript and a pending summary before confirming. An uncertain recognition or ambiguous cancellation cannot commit destructive state changes. This may ask for confirmation again if an unusual but genuine affirmative was transcribed.
+
+Optional `TTS_SPEED=1.0` keeps the original voice tempo; tune it based on listening (e.g. 0.95). Short fillers are now kept with their following sentence instead of synthesizing each comma-separated fragment individually. This may increase first-phrase synthesis time slightly but reduces prosody resets.
+
+References: [OpenAI Whisper](https://github.com/openai/whisper), [Apple MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper), [MLX Turbo weights](https://huggingface.co/mlx-community/whisper-large-v3-turbo), [Casablanca](https://huggingface.co/datasets/UBC-NLP/Casablanca).

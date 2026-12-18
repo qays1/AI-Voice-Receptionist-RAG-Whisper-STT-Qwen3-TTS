@@ -52,7 +52,7 @@ function playPacket(data){
 function onMessage(e){
   if(typeof e.data!=="string"){playPacket(e.data);return}
   const m=JSON.parse(e.data);
-  if(m.type==="connected"){render(m.profile);$("connectionText").textContent=m.mock?"اختبار تقني — صوت تشخيصي":"WebSocket متصل · المايك مستمر";return}
+  if(m.type==="connected"){send({type:"capture_opt_in",enabled:$("captureOptIn").checked});render(m.profile);$("connectionText").textContent=m.mock?"اختبار تقني — صوت تشخيصي":"WebSocket متصل · المايك مستمر";return}
   if(m.turn<seq)return;
   if(m.turn>seq){stopAudio();seq=m.turn;clearMetrics()}
   switch(m.type){
@@ -62,6 +62,13 @@ function onMessage(e){
     case "user":message("user",m.text);break;
     case "profile":render(m.profile);break;
     case "metrics":metrics(m.values);break;
+    case "asr_diagnostic":
+      $("rawTranscript").textContent=m.raw;
+      $("correctedTranscript").textContent=m.suggested;
+      $("asrConfidence").textContent=(m.uncertain?"إشارة عدم يقين · ":"")+(m.avg_logprob===null?"لا تتوفر إحصائية":("Average log probability: "+m.avg_logprob.toFixed(2)));
+      break;
+    case "capture_state":$("captureInfo").textContent=m.enabled?"مفعّل: المقاطع محفوظة محلياً فقط.":"غير مفعّل.";break;
+    case "capture_saved":$("captureInfo").textContent="تم حفظ المقطع "+m.clip+" في data/benchmark_capture";break;
     case "audio_start":stopAudio();break;
     case "audio_end":audioEnded=true;finishAudio();break;
     case "error":stopAudio();state("listening");error(m.message);break;
@@ -105,12 +112,13 @@ async function stopCall(){
   source?.disconnect();silent?.disconnect();source=null;silent=null;
   stream?.getTracks().forEach(t=>t.stop());stream=null;
   if(ctx){try{await ctx.close()}catch{}ctx=null}
-  $("muteBtn").textContent="كتم المايك";muted=false;$("micLevel").hidden=true;$("micMeter").value=0;$("micDb").textContent="—";uiCall(false);$("callTimer").textContent="00:00";$("connectionText").textContent="جاهز للاتصال";state("idle");closing=false;
+  $("muteBtn").textContent="كتم المايك";muted=false;$("captureOptIn").checked=false;$("captureInfo").textContent="غير مفعّل."; $("micLevel").hidden=true;$("micMeter").value=0;$("micDb").textContent="—";uiCall(false);$("callTimer").textContent="00:00";$("connectionText").textContent="جاهز للاتصال";state("idle");closing=false;
 }
 $("callBtn").onclick=()=>ws?stopCall():startCall(true);$("textCall").onclick=()=>startCall(false);
 $("muteBtn").onclick=()=>{muted=!muted;$("muteBtn").textContent=muted?"تشغيل المايك":"كتم المايك";if(muted){send({type:"mic_muted"});$("micMeter").value=0;$("micDb").textContent="مكتوم"}};
+$("captureOptIn").onchange=()=>send({type:"capture_opt_in",enabled:$("captureOptIn").checked});
 $("finishBtn").onclick=()=>send({type:"end_utterance"});
 $("interruptBtn").onclick=()=>{stopAudio();send({type:"interrupt"})};
 $("textForm").onsubmit=e=>{e.preventDefault();const text=$("textInput").value.trim();if(!text||ws?.readyState!==WebSocket.OPEN)return;stopAudio();send({type:"text",text});$("textInput").value=""};
 window.addEventListener("pagehide",()=>{if(ws)ws.close();stream?.getTracks().forEach(t=>t.stop())});
-(async()=>{try{const h=await api("/api/health");$("serverBadge").classList.add("online");$("serverBadge").lastChild.textContent=h.mock?" وضع الاختبار":" جاهز · محلي";$("sttLabel").textContent="Whisper "+h.stt; if(h.mock)$("serverBadge").classList.add("warn")}catch{error("الخادم مش جاهز")}try{render(await api("/api/profile"),true)}catch{}listDevices()})();
+(async()=>{try{const h=await api("/api/health");$("serverBadge").classList.add("online");$("serverBadge").lastChild.textContent=h.mock?" وضع الاختبار":" جاهز · محلي";$("sttLabel").textContent=h.stt; $("devModel").textContent="المودل الحالي: "+h.stt; if(h.mock)$("serverBadge").classList.add("warn")}catch{error("الخادم مش جاهز")}try{render(await api("/api/profile"),true)}catch{}listDevices()})();

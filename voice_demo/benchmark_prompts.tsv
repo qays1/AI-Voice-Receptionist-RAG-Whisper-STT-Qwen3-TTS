@@ -1,0 +1,31 @@
+category	reference
+greeting	مرحبا يعطيكي العافية
+booking	بدي أحجز طاولة لبكرا
+party	إحنا أربع أشخاص
+party	خليها لشخصين بدل أربعة
+time	الساعة سبعة ونص المسا
+time	على الساعة ثمانية وربع
+date	بدي الحجز الخميس الجاي
+date	مش بكرا، بعد بكرا
+name	الحجز باسم عيسى خالد
+name	اسمي قيس أبو محفوظ
+name	باسم ليان العلي
+name	اكتبي الاسم محمد الخوالدة
+confirmation	تمام أكدي الحجز
+confirmation	آه صح هيك تمام
+correction	لا، استني شوي غلط
+correction	قصدي خمسة مش ستة
+correction	غيريها الساعة تسعة المسا
+correction	خلي الاسم أحمد وعددنا سبعة
+interrupt	لحظة لحظة بدي أعدل إشي
+code_switch	Sorry عندي meeting بكرا
+code_switch	بدي table لست أشخاص
+code_switch	Okay تمام بس غيري الوقت
+code_switch	عندي reservation باسم عيسى
+memory	بتتذكري حجزي من مبارح؟
+memory	شو الموعد اللي حجزته قبل؟
+ambiguity	بدي أحجز الساعة سبعة
+offtopic	شو رأيك بالمنتخب الأردني؟
+cancel	بدي ألغي الحجز
+negative	لا تلغي الحجز بس غيري الموعد
+closing	يسلمو إيديكي يعطيكي العافية

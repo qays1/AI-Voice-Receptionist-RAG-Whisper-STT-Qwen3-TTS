@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import httpx
 from .dialogue import messages
+from .stt import STTEngine, Transcript
 
 class Speech:
     def __init__(self,mock=False):
@@ -21,8 +22,10 @@ class Speech:
         self.load_tts()
 
     def load_stt(self):
-        import whisper
-        self.whisper=whisper.load_model(os.getenv("WHISPER_MODEL","medium"),device=os.getenv("STT_DEVICE","cpu"))
+        self.stt=STTEngine()
+        print(f"[voice] Loading {self.stt.label}",flush=True)
+        self.stt.load()
+        if self.stt.backend=="mlx":self.stt.warmup()
 
     def load_tts(self):
         import torch
@@ -42,16 +45,19 @@ class Speech:
         self.phonemes=text_to_phonemes
         self.torch=torch
         self.tts_device=os.getenv("TTS_DEVICE","cpu")
+        self.tts_speed=float(os.getenv("TTS_SPEED","1.0"))
+        if not 0.7 <= self.tts_speed <= 1.3:raise ValueError("TTS_SPEED must be between 0.7 and 1.3")
         self.model=KModel(repo_id="hexgrad/Kokoro-82M",config=str(root/"config.json"),model=str(root/"kokoro_sofelia_82M.pth")).to(self.tts_device).eval()
         self.voice=torch.load(root/"voices/eliaa.pt",map_location="cpu",weights_only=True)
         self.g2p=espeak.EspeakG2P(language="ar")
 
-    def transcribe(self, pcm):
-        if self.mock:return "مرحبا"
+    def transcribe_result(self, pcm):
+        if self.mock:return Transcript("مرحبا")
         with self.stt_lock:
-            x=np.frombuffer(pcm,dtype="<i2").astype(np.float32)/32768.0
-            result=self.whisper.transcribe(x,language="ar",task="transcribe",fp16=os.getenv("STT_DEVICE","cpu").startswith("cuda"),temperature=0,condition_on_previous_text=False,initial_prompt=None,compression_ratio_threshold=2.4,no_speech_threshold=0.6)
-            return result["text"].strip()
+            return self.stt.transcribe(pcm)
+
+    def transcribe(self, pcm):
+        return self.transcribe_result(pcm).text
 
     def synthesize(self,text):
         if self.mock:
@@ -63,7 +69,7 @@ class Speech:
             if not ps:raise RuntimeError("Sofelia generated no phonemes")
             if len(ps)>510:raise RuntimeError("Phrase exceeds model context; split further")
             with self.torch.inference_mode():
-                audio=self.model(ps,self.voice[len(ps)-1].to(self.tts_device),1.0,return_output=False)
+                audio=self.model(ps,self.voice[len(ps)-1].to(self.tts_device),self.tts_speed,return_output=False)
             x=np.asarray(audio.detach().cpu().numpy(),dtype=np.float32).reshape(-1)
             if not x.size or not np.isfinite(x).all():raise RuntimeError("Invalid Sofelia output")
             return (np.clip(x,-1,1)*32767).astype("<i2").tobytes()
