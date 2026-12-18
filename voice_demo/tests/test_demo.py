@@ -106,6 +106,20 @@ class SocketTests(unittest.TestCase):
                     while True:
                         item=ws.receive()
                         if item.get("text") and '"interrupt"' in item["text"]:break
+                    # Simulate a microphone turn (20ms samples, then endpoint silence).
+                    loud=np.full(320,3000,dtype="<i2").tobytes()
+                    for _ in range(25):ws.send_bytes(loud)
+                    for _ in range(40):ws.send_bytes(bytes(640))
+                    captured=False;transcribed=False
+                    for _ in range(35):
+                        item=ws.receive()
+                        if item.get("bytes"):break
+                        if item.get("text"):
+                            import json
+                            evt=json.loads(item["text"])
+                            if evt.get("state")=="capturing":captured=True
+                            if evt.get("state")=="transcribing":transcribed=True
+                    self.assertTrue(captured);self.assertTrue(transcribed)
                 p=client.get("/api/profile").json();self.assertGreater(p["turns"],0);self.assertIsNotNone(p["booking"])
                 client.post("/api/logout");client.post("/api/login",json={"name":"أحمد"})
                 self.assertEqual(client.get("/api/profile").json()["booking"],p["booking"])

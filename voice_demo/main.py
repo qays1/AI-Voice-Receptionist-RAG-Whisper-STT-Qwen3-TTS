@@ -99,19 +99,25 @@ class Call:
     async def speak(self,seq,text,started,metrics):
         first=True
         await self.send("assistant",seq,text=text)
-        await self.send("status",seq,state="speaking")
+        await self.send("status",seq,state="synthesizing")
         await self.send("audio_start",seq,sample_rate=24000,encoding="pcm_s16le")
+        tts_total=0.0
         for phrase in phrases(text):
+            t=time.perf_counter()
             pcm=await asyncio.to_thread(self.speech.synthesize,phrase)
+            elapsed=(time.perf_counter()-t)*1000
+            tts_total+=elapsed
             if seq!=self.seq:return
             if first:
                 metrics["first_audio_ms"]=round((time.perf_counter()-started)*1000)
-                await self.send("metrics",seq,values=metrics);first=False
+                metrics["tts_first_ms"]=round(elapsed)
+                await self.send("metrics",seq,values=metrics)
+                await self.send("status",seq,state="speaking");first=False
             # Transport chunks are 100 ms PCM; play before subsequent phrases finish.
             for offset in range(0,len(pcm),4800):
                 await self.packet(seq,pcm[offset:offset+4800])
         await self.send("audio_end",seq)
-        await self.send("metrics",seq,values={**metrics,"generation_total_ms":round((time.perf_counter()-started)*1000)})
+        await self.send("metrics",seq,values={**metrics,"tts_total_ms":round(tts_total),"generation_total_ms":round((time.perf_counter()-started)*1000)})
     async def greeting(self,seq,returning):
         await self.safe_speak(seq,greeting(self.p,returning),time.perf_counter(),{})
     async def safe_speak(self,seq,text,t,metrics):

@@ -1,8 +1,8 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,heard=false,errorTimer=null,closing=false;
-const metricIds=["stt_ms","llm_ttft_ms","llm_ms","first_audio_ms","playback_ms","generation_total_ms"];
-const states={idle:["جاهزة تحكي معك","ابدأ المكالمة واسمح باستخدام المايك"],listening:["بسمعك","احكي براحتك"],capturing:["بسمع كلامك","كمّل، لما توقف نور رح ترد"],transcribing:["بفهم كلامك","جاري تحويل الصوت لنص"],thinking:["لحظة واحدة","نور بتجهّز الرد"],speaking:["نور بتحكي","بتقدر تقاطعها بأي وقت"]};
+const metricIds=["stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","tts_total_ms","first_audio_ms","playback_ms","generation_total_ms"];
+const states={idle:["جاهزة تحكي معك","ابدأ المكالمة واسمح باستخدام المايك"],listening:["بسمعك","احكي براحتك"],capturing:["بسمع كلامك","كمّل، لما توقف نور رح ترد"],transcribing:["بفهم كلامك","جاري تحويل الصوت لنص"],thinking:["لحظة واحدة","نور بتجهّز الرد"],synthesizing:["لحظة واحدة","جاري توليد صوت نور"],speaking:["نور بتحكي","بتقدر تقاطعها بأي وقت"]};
 function state(s){const v=states[s]||states.idle;$("orb").dataset.state=s;$("voiceState").textContent=v[0];$("voiceHint").textContent=v[1]}
 function error(msg){clearTimeout(errorTimer);$("error").textContent=msg;$("error").hidden=false;errorTimer=setTimeout(()=>$("error").hidden=true,8500)}
 async function api(url,options={}){const r=await fetch(url,options);if(!r.ok){let msg="تعذر الاتصال";try{msg=(await r.json()).detail||msg}catch{}throw new Error(msg)}return r.json()}

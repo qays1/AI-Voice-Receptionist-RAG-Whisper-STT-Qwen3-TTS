@@ -12,7 +12,7 @@ class Store:
         self.path=Path(path or os.getenv("DEMO_STORE",str(ROOT/"data"/"profiles.json")))
         if self.path.exists():self.data=json.loads(self.path.read_text(encoding="utf-8"))
         else:
-            p=profile("أحمد","male",True);p["visits"]=2
+            p=profile("أحمد","male",True);p["visits"]=2;p["turns"]=1
             p["booking"]={"name":"أحمد","date":(today()+timedelta(days=1)).isoformat(),"time":"19:30","guests":4}
             p["history"]=[{"role":"user","content":"بدي أحجز لبكرا لأربع أشخاص عالسبعة ونص باسمي."},{"role":"assistant","content":"تمام، الحجز تأكد."}]
             self.data={"profiles":{"أحمد":p,"ليان":profile("ليان","female",True)},"sessions":{}}
