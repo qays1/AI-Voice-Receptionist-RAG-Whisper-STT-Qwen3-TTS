@@ -55,10 +55,29 @@ function playPacket(data){
   }
   if(!heard&&turnStarted!==null){heard=true;metrics({playback_ms:Math.round(performance.now()-turnStarted+(at-ctx.currentTime)*1000)})}
 }
+function showRuntime(h){
+  const badge=$("serverBadge");
+  badge.classList.toggle("online",h.ready&&!h.mock);
+  badge.classList.toggle("warn",!h.ready||h.mock);
+  badge.lastChild.textContent=!h.ready?" التفريغ متوقّف":h.mock?" وضع الاختبار":" جاهز · محلي";
+  $("runtimeLine").dataset.state=h.ready?"ready":"offline";
+  $("runtimeModel").textContent=h.ready?h.stt+(h.stt_device==="MLX"?"":" · "+h.stt_device.toUpperCase()):"Offline";
+  $("runtimeVad").textContent=({webrtc:"WebRTC",silero:"Silero",energy:"Mock"})[h.vad]||h.vad;
+  $("sttLabel").textContent=h.stt;
+  $("ttsLabel").textContent=h.tts;
+  $("llmLabel").textContent=h.mock?"Mock":"LLM";
+  $("devModel").textContent=h.stt_model?[h.stt_model,h.stt_device,h.isolated?"isolated process":"in process"].join(" · "):h.stt;
+  $("devModel").dir="ltr";
+}
+async function refreshRuntime(){
+  try{showRuntime(await api("/api/health",{cache:"no-store"}))}
+  catch{showRuntime({ready:false,stt:"Offline",vad:"—",tts:"—"})}
+}
 function onMessage(e){
   if(typeof e.data!=="string"){playPacket(e.data);return}
   const m=JSON.parse(e.data);
-  if(m.type==="connected"){send({type:"capture_opt_in",enabled:$("captureOptIn").checked});render(m.profile);$("connectionText").textContent=m.mock?"اختبار تقني — صوت تشخيصي":"WebSocket متصل · المايك مستمر";return}
+  if(m.type==="runtime"){showRuntime(m.info);return}
+  if(m.type==="connected"){if(m.info)showRuntime(m.info);send({type:"capture_opt_in",enabled:$("captureOptIn").checked});render(m.profile);$("connectionText").textContent=m.mock?"اختبار تقني — صوت تشخيصي":"WebSocket متصل · المايك مستمر";return}
   if(m.turn<seq)return;
   if(m.turn>seq){stopAudio();seq=m.turn;clearMetrics()}
   switch(m.type){
@@ -117,7 +136,7 @@ async function startCall(voice=true){
     ws.onmessage=onMessage;
     ws.onopen=()=>{uiCall(true,voice);$("callBtn").disabled=false;state("listening");callStarted=Date.now();timer=setInterval(()=>{const s=Math.floor((Date.now()-callStarted)/1000);$("callTimer").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")},250)};
     ws.onerror=()=>error("تعذر اتصال WebSocket.");
-    ws.onclose=()=>{if(!closing)error("انتهى الاتصال بالخادم.");stopCall()};
+    ws.onclose=()=>{if(!closing)error("انتهى الاتصال بالخادم.");stopCall();refreshRuntime()};
   }catch(e){error(e.message);await stopCall()}
   finally{starting=false;$("callBtn").disabled=false;if(!ws)$("textCall").disabled=false}
 }
@@ -138,4 +157,6 @@ $("finishBtn").onclick=()=>send({type:"end_utterance"});
 $("interruptBtn").onclick=()=>{stopAudio();send({type:"interrupt"})};
 $("textForm").onsubmit=e=>{e.preventDefault();const text=$("textInput").value.trim();if(!text||ws?.readyState!==WebSocket.OPEN)return;stopAudio();send({type:"text",text});$("textInput").value=""};
 window.addEventListener("pagehide",()=>{if(ws)ws.close();stream?.getTracks().forEach(t=>t.stop())});
-(async()=>{try{const h=await api("/api/health");$("serverBadge").classList.add("online");$("serverBadge").lastChild.textContent=h.mock?" وضع الاختبار":" جاهز · محلي";$("sttLabel").textContent=h.stt; $("devModel").textContent="المودل الحالي: "+h.stt+" · VAD "+h.vad; if(h.mock)$("serverBadge").classList.add("warn")}catch{error("الخادم مش جاهز")}try{render(await api("/api/profile"),true)}catch{}listDevices()})();
+(async()=>{await refreshRuntime();try{render(await api("/api/profile"),true)}catch{}listDevices()})();
+window.addEventListener("focus",refreshRuntime);
+setInterval(()=>{if(!document.hidden)refreshRuntime()},15000);

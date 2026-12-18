@@ -44,6 +44,10 @@ class STTEngine:
 
     @property
     def label(self):
+        if self.backend == "cohere" and self.model_name == COHERE:
+            return "Cohere Jordanian"
+        if self.backend == "lemura" and self.model_name == LEMURA:
+            return "Lemura Arabic Lite"
         prefix = {"mlx": "MLX", "whisper": "Whisper", "cohere": "Cohere", "lemura": "Lemura"}
         return prefix[self.backend] + " " + self.model_name.split("/")[-1]
 

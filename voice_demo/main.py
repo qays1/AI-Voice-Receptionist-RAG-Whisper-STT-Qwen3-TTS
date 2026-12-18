@@ -16,11 +16,12 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from .dialogue import apply_turn,greeting,normalize_speech,ask_again
 from .speech import Speech
-from .stt import STTEngine, repetitive
+from .stt import repetitive
+from .asr_worker import WorkerError
 from .slot_eval import record as record_slots
 from .capture import save_clip
 from .storage import Store
-from .vad import TurnDetector,FRAME_BYTES,backend_name
+from .vad import TurnDetector,FRAME_BYTES
 
 ROOT=Path(__file__).resolve().parent
 load_dotenv(ROOT/".env")
@@ -37,9 +38,14 @@ async def lifespan(app):
     if not MOCK and not os.getenv("OPENROUTER_API_KEY","").strip():
         raise RuntimeError("Missing OPENROUTER_API_KEY; copy voice_demo/.env.example to voice_demo/.env")
     # Validate dependencies before reporting ready. Recurrent VAD state is per socket.
-    await asyncio.to_thread(TurnDetector, MOCK)
-    await asyncio.to_thread(app.state.speech.load)
-    yield
+    detector = await asyncio.to_thread(TurnDetector, MOCK)
+    app.state.vad = detector.backend
+    del detector
+    try:
+        await asyncio.to_thread(app.state.speech.load)
+        yield
+    finally:
+        await asyncio.to_thread(app.state.speech.close)
 
 app=FastAPI(title="Nova | Dar Amman",lifespan=lifespan)
 app.mount("/assets",StaticFiles(directory=ROOT/"static"),name="assets")
@@ -50,9 +56,14 @@ class Login(BaseModel):
 
 @app.get("/")
 async def home():return FileResponse(ROOT/"static"/"index.html")
+def runtime_info(speech, vad):
+    return {**speech.asr_info(), "mock":speech.mock, "vad":vad,
+            "tts":"Test tone" if speech.mock else "Sofelia-82M / Eliaa"}
+
 @app.get("/api/health")
-async def health():
-    return {"ready":True,"mock":MOCK,"vad":backend_name(MOCK),"stt":STTEngine().label,"stt_backend":STTEngine().backend,"tts":"Sofelia-82M / Eliaa"}
+async def health(response: Response):
+    response.headers["Cache-Control"]="no-store"
+    return runtime_info(app.state.speech, app.state.vad)
 @app.post("/api/login")
 async def login(body:Login,response:Response):
     store=app.state.store
@@ -198,6 +209,13 @@ class Call:
             await self.send("profile",seq,profile=self.store.public(new))
             await self.safe_speak(seq,reply,started,metrics)
         except asyncio.CancelledError:raise
+        except WorkerError as exc:
+            self.phase="listening";self.detector.reset()
+            print("[voice]",str(exc),flush=True)
+            info=runtime_info(self.speech,self.detector.backend)
+            await self.send("runtime",seq,info=info)
+            msg="تعذّر تفريغ المقطع. جرّب مرة ثانية." if info["ready"] else "توقّف موديل التفريغ. أعد تشغيل السيرفر."
+            await self.send("error",seq,message=msg)
         except Exception as exc:
             self.phase="listening";self.detector.reset()
             print("Turn error",type(exc).__name__,str(exc)[:180],flush=True)
@@ -215,7 +233,8 @@ class Call:
     async def run(self):
         returning=self.p["visits"]>0
         self.p["visits"]+=1;self.store.put(self.key,self.p)
-        await self.send("connected",profile=self.store.public(self.p),mock=MOCK)
+        await self.send("connected",profile=self.store.public(self.p),mock=MOCK,
+                        info=runtime_info(self.speech,self.detector.backend))
         self.seq+=1;self.task=asyncio.create_task(self.greeting(self.seq,returning))
         print("[voice] Call started; protecting greeting until playback",flush=True)
         while True:
@@ -286,7 +305,7 @@ async def websocket(ws:WebSocket):
     call=None
     try:
         await ws.accept()
-        call=Call(ws,key,p,await asyncio.to_thread(TurnDetector,MOCK))
+        call=Call(ws,key,p,await asyncio.to_thread(TurnDetector,MOCK,app.state.vad))
         await call.run()
     except WebSocketDisconnect:pass
     finally:

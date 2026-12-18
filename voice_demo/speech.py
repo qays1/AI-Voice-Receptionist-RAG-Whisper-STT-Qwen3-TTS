@@ -9,6 +9,7 @@ import numpy as np
 import httpx
 from .dialogue import messages
 from .stt import STTEngine, Transcript
+from .asr_worker import IsolatedASR
 
 class Speech:
     def __init__(self,mock=False):
@@ -22,10 +23,34 @@ class Speech:
         self.load_tts()
 
     def load_stt(self):
-        self.stt=STTEngine()
-        print(f"[voice] Loading {self.stt.label}",flush=True)
-        self.stt.load()
-        if self.stt.backend=="mlx":self.stt.warmup()
+        engine = STTEngine()
+        python = os.getenv("ASR_WORKER_PYTHON")
+        print(f"[voice] Loading {engine.label}", flush=True)
+        if python:
+            self.stt = IsolatedASR(python, engine)
+            self.stt.load()  # Child must acknowledge both load and warm-up.
+        else:
+            self.stt = engine
+            engine.load()
+            if engine.backend in ("mlx", "cohere", "lemura"):
+                engine.warmup()
+        print(f"[voice] ASR ready: {self.stt.label} · {self.asr_info()['stt_device']}", flush=True)
+
+    def asr_info(self):
+        if self.mock:
+            return dict(ready=True, stt="Mock", stt_backend="mock", stt_device="test",
+                        stt_model=None, isolated=False)
+        engine = self.stt
+        isolated = isinstance(engine, IsolatedASR)
+        ready = not isolated or engine.running
+        return dict(ready=ready, stt=engine.label if ready else "Offline", stt_backend=engine.backend,
+                    stt_device="MLX" if engine.backend == "mlx" else engine.device,
+                    stt_model=engine.model_name if ready else None, isolated=isolated)
+
+    def close(self):
+        engine = getattr(self, "stt", None)
+        if isinstance(engine, IsolatedASR):
+            engine.close()
 
     def load_tts(self):
         import torch

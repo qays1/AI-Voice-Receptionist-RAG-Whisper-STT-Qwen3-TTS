@@ -1,4 +1,4 @@
-"""Isolated benchmark adapters. Install each model in its own environment."""
+"""Optional live and benchmark adapters. Install each model in its own environment."""
 import tempfile
 import wave
 from pathlib import Path
@@ -38,6 +38,8 @@ class Cohere:
         import torch
         from transformers import AutoProcessor, CohereAsrForConditionalGeneration
 
+        if device == "mps" and not torch.backends.mps.is_available():
+            raise RuntimeError("MPS is unavailable. Relaunch with --device cpu")
         self.torch = torch
         self.processor = AutoProcessor.from_pretrained(name)
         self.model = CohereAsrForConditionalGeneration.from_pretrained(name).to(device).eval()

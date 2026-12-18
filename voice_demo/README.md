@@ -2,6 +2,40 @@
 
 A standalone restaurant reservation prototype, separate from the original Nova RAG service. No real reservations, database engine, external customer integrations, or real customer records. The profiles and restaurant are synthetic. The demo is intended to run on localhost only; name-based profile selection is **not production authentication**.
 
+## Switch the live transcription model on an existing Mac installation
+
+Stop the server with Ctrl+C. From the repository root, use the Python executable from the existing voice demo. Keep your working `voice_demo/.env`. The launcher explicitly selects real mode, the requested ASR, WebRTC and the CPU for PyTorch ASR by default. Sofelia and the LLM settings stay unchanged. MLX keeps its native runtime.
+
+```bash
+.venv-voice-demo/bin/python -m voice_demo.live cohere
+```
+
+For [Cohere Jordanian](https://huggingface.co/Rlamas/Cohere-Jordanian-Dialect), first sign into Hugging Face and review the [base model access conditions](https://huggingface.co/CohereLabs/cohere-transcribe-arabic-07-2026). The model author specifies a read token. Only enter it at the local Hugging Face prompt if requested. The [weights](https://huggingface.co/Rlamas/Cohere-Jordanian-Dialect/tree/main) are about 4.13 GB. Allow additional disk space and RAM for the runtime. On first use the launcher creates a Python environment under `voice_demo/.venv/` and installs the pinned Transformers stack there. It reuses that environment on subsequent runs.
+
+Wait for `ASR ready: Cohere Jordanian` and `Application startup complete`, then open or reload http://127.0.0.1:8001. The line above the microphone shows **STT Cohere Jordanian · CPU** and **VAD WebRTC**. Developer mode and `/api/health` include the full model ID, device, and process status. A model loading error stops startup. If the child exits, restart the server. There is no automatic switch to Whisper. The model loads once and receives PCM through a private local socket pair without an additional listening port. The application sends text to the configured LLM as before.
+
+Use one command at a time with the server stopped. The following choices switch back to MLX, try experimental Apple MPS for Cohere, or try the optional NeMo backend. MPS compatibility and actual speed depend on the device and installed packages. With `--device mps`, unsupported operations can run on CPU. If NeMo installation fails on macOS, the separate Linux benchmark below is an alternative.
+
+```bash
+.venv-voice-demo/bin/python -m voice_demo.live mlx
+.venv-voice-demo/bin/python -m voice_demo.live cohere --device mps
+.venv-voice-demo/bin/python -m voice_demo.live lemura
+```
+
+To change endpoint detection separately, install `voice_demo/requirements-silero.txt` in the voice demo environment, then add `--vad silero`. Keep the microphone and VAD fixed when comparing transcription models.
+
+### Reuse the exact recordings
+
+Run the following after stopping the call server to release its memory. These commands use the verified `voice_demo/data/benchmark_capture/manifest.csv` and preserve `benchmark_results/`. Pass `--manifest PATH` if your verified clips live elsewhere. Use the same files for each backend.
+
+```bash
+.venv-voice-demo/bin/python -m voice_demo.live cohere --benchmark
+.venv-voice-demo/bin/python -m voice_demo.live mlx --benchmark
+.venv-voice-demo/bin/python -m voice_demo.benchmark --rescore voice_demo/data/cohere_run/per_clip.csv voice_demo/data/mlx_run/per_clip.csv
+```
+
+Compare `number_exact_pct`, `wer_pct` and `p50_ms` in `voice_demo/data/benchmark_rescored/summary.csv`. Listen to disagreements on times, guest counts and names. Benchmark timings exclude the live process handoff, VAD, LLM, TTS and playback. Only a live call tests the entire interaction.
+
 ## macOS (Apple Silicon, Python 3.11)
 
 From the repository root:

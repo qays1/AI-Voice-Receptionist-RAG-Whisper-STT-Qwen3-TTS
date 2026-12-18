@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css?v=3">
+  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css?v=4">
 </head>
 <body>
 <header class="top">
@@ -25,6 +25,10 @@
     <div class="layout">
       <section class="panel call-panel" aria-label="المكالمة">
         <div class="panel-head"><div><h2>المكالمة المباشرة</h2><small id="connectionText">جاهز للاتصال</small></div><span id="callTimer" dir="ltr">00:00</span></div>
+        <div class="runtime-line" id="runtimeLine" aria-live="polite" dir="ltr">
+          <span><b>STT</b> <span id="runtimeModel">—</span></span>
+          <span><b>VAD</b> <span id="runtimeVad">—</span></span>
+        </div>
         <div class="voice-stage">
           <div id="orb" class="orb" data-state="idle"><div class="orb-inner"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div>
           <h3 id="voiceState" aria-live="polite">جاهزة تحكي معك</h3><p id="voiceHint">ابدأ المكالمة واسمح باستخدام المايك</p>
@@ -53,7 +57,7 @@
             <div><span>TTS first phrase</span><b id="tts_first_ms">—</b></div><div><span>TTS total</span><b id="tts_total_ms">—</b></div>
             <div><span>Playback start</span><b id="playback_ms">—</b></div><div><span>Generation total</span><b id="generation_total_ms">—</b></div>
           </div>
-          <div class="pipeline" dir="ltr"><span id="sttLabel">Whisper</span><span class="arrow">→</span><span>LLM</span><span class="arrow">→</span><span>Sofelia</span></div>
+          <div class="pipeline" dir="ltr"><span id="sttLabel">—</span><span class="arrow">→</span><span id="llmLabel">LLM</span><span class="arrow">→</span><span id="ttsLabel">—</span></div>
           <details id="devMode" class="dev-mode">
             <summary>Developer mode · تشخيص STT</summary>
             <p class="small" id="devModel">المودل الحالي: —</p>
@@ -72,6 +76,6 @@
   <p id="error" role="alert" hidden></p>
 </main>
 <footer>مكالمة تجريبية · لا يتم تنفيذ حجوزات حقيقية</footer>
-<script src="/assets/app.js?v=4" defer></script>
+<script src="/assets/app.js?v=5" defer></script>
 </body>
 </html>
