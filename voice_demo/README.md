@@ -72,12 +72,24 @@ The exact model is [hamdallah/Sofelia-TTS-82M](https://huggingface.co/hamdallah/
 
 - Browser AudioWorklet captures mono PCM16, downsampling to 16 kHz, and sends 20 ms frames over the same-origin WebSocket.
 - WebRTC VAD uses 400 ms of buffered audio, five voiced frames out of seven to start and 14 out of 18 during playback. End silence defaults to 650 ms rounded down to 20 ms frames. Recording remains active while the assistant plays. Browser echo cancellation helps, but speaker feedback can still produce false barge-ins.
-- Whisper Medium transcribes a completed utterance asynchronously. This is endpointed STT, **not incremental Whisper transcription**. Arabic is specified; code-switch accuracy needs real audio testing.
-- The LLM uses streaming SSE JSON. Only the validated complete JSON updates reservation state and generates the response, avoiding spoken claims based on partial JSON. First-token latency is measured, but partial JSON is not read aloud.
+- The selected ASR model transcribes a completed utterance once VAD detects the endpoint. Test code-switching and names with the microphone you will use for the demo.
+- In live mode, Noor can handle clear, short answers to a specific booking question locally. Examples include “لبكرا”, “ثمانية ونص المسا”, “ثنين وعشرين” and “باسمي”. A guest-count correction such as “خليهم ستة” also works during a readback. A correction during an unfinished summary triggers a complete readback. An immediate “تمام” after an interruption prompts Noor to repeat the details before accepting confirmation.
+- The LLM handles open questions, ambiguous times and multi-field requests. The server reuses the HTTP connection and measures time to the first content chunk. It waits for a complete JSON object before updating the reservation. Both paths use the same booking validation.
 - Sofelia is loaded once. Complete spoken clauses are synthesized one at a time and streamed as 24 kHz PCM16 in 100 ms WebSocket packets. The browser schedules the audio immediately and can play the prior clause while generating the next. This is clause-level streaming, not native token-level TTS.
 - At speech onset or when the user presses the interruption control, the server cancels the current async turn, increments its generation ID, and the browser stops scheduled audio. Packets carry their generation number. Already-running native inference threads cannot always be cancelled and may briefly delay a subsequent turn; model locks prevent concurrent access.
-- First-audio metric begins at VAD endpoint (or text receipt) and ends when the first synthesized audio is ready. The browser reports scheduled playback latency from receipt of transcribing/thinking. Neither metric includes the preceding endpoint silence. Use real-device measurements rather than claiming a fixed latency.
+- **First audio** measures server processing from the endpoint to the first synthesized PCM. The logs separate STT, LLM time to first content, total LLM time and first-phrase synthesis. The first content time is part of total LLM time. The field `first_phrase_audio_ms` measures playable duration. **Playback start** measures the browser interval from receiving the endpoint to scheduling the first packet for playback. **Est. wait** adds the detected trailing silence to that interval. It is an estimate and excludes hardware output latency. Manual and text turns have no silence estimate.
 - State is stored atomically in `voice_demo/data/profiles.json`, excluded from git. One call per profile at a time. Draft fields are separate from confirmed bookings; a change requires reconfirmation. Current demo supports one confirmed booking per profile. Previous conversations are bounded to 40 messages; last 16 are used as LLM context. Returning users get a context-aware greeting.
+
+### Compare local and LLM replies
+
+Use a fresh profile in each run. Keep the microphone, utterances and VAD settings fixed. Stop the server between runs. The first command enables local replies and the second disables them for comparison. Both retain the readback safeguard.
+
+```bash
+QUICK_TURNS=1 .venv-voice-demo/bin/python -m voice_demo.live cohere --device mps --vad webrtc
+QUICK_TURNS=0 .venv-voice-demo/bin/python -m voice_demo.live cohere --device mps --vad webrtc
+```
+
+Compare the same turns using `route=local` or `route=llm` and the matching `estimated_wait_ms` by turn ID. A dash for LLM timing on a local turn means no model request was sent. Exclude the greeting. Verify the final name, date, time and guest count in both runs.
 
 ## Demo flow
 

@@ -71,17 +71,20 @@ class TurnDetector:
         self.peak = 0.0
         self.last_rms = 0.0
         self.reason = ""
+        self.tail_ms = 0
 
     def finish(self, reason="manual"):
         if not self.active:
             self.reset()
             return None, None
         # Leave a short tail for the final consonant.
+        tail_ms = 20 * self.quiet
         trim = max(0, self.quiet - 6)
         pcm = b"".join(self.frames[:-trim] if trim else self.frames)
         event = "end" if self.voiced >= 8 else "short"
         self.reset()
         self.reason = reason
+        self.tail_ms = tail_ms
         return event, pcm
 
     def feed(self, frame, barge=False):

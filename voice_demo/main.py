@@ -14,8 +14,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .dialogue import apply_turn,greeting,normalize_speech,ask_again
+from .dialogue import apply_turn,greeting,normalize_speech,ask_again,explicit_confirmation
 from .speech import Speech
+from .quick_turns import quick_plan
 from .stt import repetitive
 from .asr_worker import WorkerError
 from .slot_eval import record as record_slots
@@ -45,7 +46,10 @@ async def lifespan(app):
         await asyncio.to_thread(app.state.speech.load)
         yield
     finally:
-        await asyncio.to_thread(app.state.speech.close)
+        try:
+            await app.state.speech.close_http()
+        finally:
+            await asyncio.to_thread(app.state.speech.close)
 
 app=FastAPI(title="Nova | Dar Amman",lifespan=lifespan)
 app.mount("/assets",StaticFiles(directory=ROOT/"static"),name="assets")
@@ -83,23 +87,31 @@ async def logout(request:Request,response:Response):
     return {"ok":True}
 
 def phrases(text):
-    # Keep short interjections attached to the following clause: synthesizing
-    # "تمام،" alone can produce an unnatural reset in prosody.
-    text=normalize_speech(text)
-    sentences=re.split(r"(?<=[.!؟?!])\s+",text)
-    for sentence in sentences:
-        current=""
-        for word in sentence.split():
-            if current and len(current)+len(word)+1>100:
-                yield current;current=word
-            else:current=(current+" "+word).strip()
-        if current:yield current
+    """Split long readbacks at a natural pause, never send a lone filler first."""
+    for sentence in re.split(r"(?<=[.!؟?!])\s+", normalize_speech(text)):
+        words=sentence.split()
+        while len(" ".join(words))>44:
+            # Prefer an audible pause after a complete clause. Leave enough
+            # material to speak the final question together with its context.
+            split=next((i for i in range(3,min(len(words)-2,13))
+                        if words[i-1].endswith(("،",",","؛"))
+                        and len(" ".join(words[:i]))>=14),None)
+            if split is None:
+                if len(" ".join(words))<=100:break
+                split=next((i for i in range(1,len(words)) if len(" ".join(words[:i+1]))>96),None)
+                if not split:break
+            yield " ".join(words[:split])
+            words=words[split:]
+        if words:yield " ".join(words)
+
 
 class Call:
     def __init__(self,ws,key,p,detector):
         self.ws=ws;self.key=key;self.p=p;self.store=app.state.store;self.speech=app.state.speech
         self.detector=detector;self.task=None;self.seq=0;self.lock=asyncio.Lock()
         self.phase="processing";self.playback_at=0.0;self.capture=False
+        self.quick=os.getenv("QUICK_TURNS","1")=="1" and not MOCK
+        self.summary_in_flight=None
     async def send(self,kind,seq=None,**fields):
         async with self.lock:
             await self.ws.send_json({"type":kind,"turn":self.seq if seq is None else seq,**fields})
@@ -117,6 +129,8 @@ class Call:
         return self.seq
     async def speak(self,seq,text,started,metrics):
         first=True
+        if self.p["awaiting"] and metrics.get("route")!="retry":
+            self.summary_in_flight=seq
         await self.send("assistant",seq,text=text)
         await self.send("status",seq,state="synthesizing")
         await self.send("audio_start",seq,sample_rate=24000,encoding="pcm_s16le")
@@ -131,7 +145,9 @@ class Call:
                 metrics["first_audio_ms"]=round((time.perf_counter()-started)*1000)
                 metrics["tts_first_ms"]=round(elapsed)
                 await self.send("metrics",seq,values=metrics)
-                print(f"[voice] First audio ready: {metrics['first_audio_ms']} ms; PCM bytes={len(pcm)}",flush=True)
+                fields=("route","vad_tail_ms","stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","first_audio_ms")
+                timing=" ".join(f"{k}={metrics.get(k,'-')}" for k in fields)
+                print(f"[voice] turn={seq} {timing} first_phrase_audio_ms={len(pcm)//48}",flush=True)
                 self.phase="awaiting_playback"
                 await self.send("status",seq,state="speaking");first=False
             # Transport chunks are 100 ms PCM; play before subsequent phrases finish.
@@ -141,7 +157,7 @@ class Call:
         await self.send("audio_end",seq)
         await self.send("metrics",seq,values={**metrics,"tts_total_ms":round(tts_total),"generation_total_ms":round((time.perf_counter()-started)*1000)})
     async def greeting(self,seq,returning):
-        await self.safe_speak(seq,greeting(self.p,returning),time.perf_counter(),{})
+        await self.safe_speak(seq,greeting(self.p,returning),time.perf_counter(),{"route":"greeting"})
     async def safe_speak(self,seq,text,t,metrics):
         try:await self.speak(seq,text,t,metrics)
         except asyncio.CancelledError:raise
@@ -156,11 +172,12 @@ class Call:
         except OSError:
             await self.send("capture_error",seq,message="ما قدرنا نحفظ قياس الحجز.")
 
-    async def process(self,seq,pcm=None,text=None,endpoint=""):
+    async def process(self,seq,pcm=None,text=None,endpoint="",tail_ms=None):
         clip=None
         started=time.perf_counter();metrics={};uncertain=False;asr=None
         try:
             if pcm is not None:
+                if tail_ms is not None:metrics["vad_tail_ms"]=tail_ms
                 await self.send("status",seq,state="transcribing")
                 t=time.perf_counter();asr=await asyncio.to_thread(self.speech.transcribe_result,pcm)
                 text=asr.text;uncertain=asr.uncertain
@@ -180,6 +197,7 @@ class Call:
                 await self.send("asr_diagnostic",seq,raw=(text or "")[:1500],suggested="",
                                 avg_logprob=asr.avg_logprob,uncertain=uncertain or bool(guard),guard=guard)
                 if guard:
+                    metrics["route"]="retry"
                     await self.log_slots(seq,clip,endpoint,guard)
                     reply=("معلش، انقطع الصوت. ممكن آخر جملة كمان مرّة؟"
                            if guard in {"max_duration","stream_gap"} else ask_again(self.p))
@@ -195,15 +213,27 @@ class Call:
             async def on_token():
                 metrics["llm_ttft_ms"]=round((time.perf_counter()-t)*1000)
                 await self.send("metrics",seq,values=metrics)
-            result=await self.speech.plan(self.p,text,on_token)
-            metrics["llm_ms"]=round((time.perf_counter()-t)*1000)
+            # A bare affirmative during an interrupted readback is not consent to
+            # details the caller may never have heard. Re-read before committing.
+            interrupted_summary=self.summary_in_flight is not None and self.p["awaiting"]
+            recheck=interrupted_summary and explicit_confirmation(text)
+            if recheck:
+                result={"action":"confirm","patch":{}}
+            else:
+                result=quick_plan(self.p,text) if self.quick and not uncertain else None
+            if result is None:
+                metrics["route"]="mock" if MOCK else "llm"
+                result=await self.speech.plan(self.p,text,on_token)
+                metrics["llm_ms"]=round((time.perf_counter()-t)*1000)
+            else:
+                metrics["route"]="recheck" if recheck else "local"
             if seq!=self.seq:return
-            if asr is not None:
-                suggestion=result.get("heard_text")
-                suggestion=suggestion.strip()[:1500] if isinstance(suggestion,str) else text
-                await self.send("asr_diagnostic",seq,raw=text,suggested=suggestion or text,
+            if asr is not None and isinstance(result.get("heard_text"),str):
+                suggestion=result["heard_text"].strip()[:1500]
+                await self.send("asr_diagnostic",seq,raw=text,suggested=suggestion,
                                 avg_logprob=asr.avg_logprob,uncertain=uncertain)
-            new,reply=apply_turn(self.p,text,result,uncertain=uncertain)
+            new,reply=apply_turn(self.p,text,result,uncertain=uncertain or recheck,
+                                 full_readback=interrupted_summary)
             self.p=new;self.store.put(self.key,new)
             await self.log_slots(seq,clip,endpoint,"uncertain" if uncertain else "")
             await self.send("profile",seq,profile=self.store.public(new))
@@ -224,8 +254,10 @@ class Call:
         if event=="end":
             self.phase="processing"
             print(f"[voice] endpoint={self.detector.reason} audio_ms={len(pcm)//32} turn={self.seq}",flush=True)
-            await self.send("endpoint",reason=self.detector.reason,duration_ms=len(pcm)//32)
-            self.task=asyncio.create_task(self.process(self.seq,pcm=pcm,endpoint=self.detector.reason))
+            reason=self.detector.reason
+            tail=self.detector.tail_ms if reason=="silence" else None
+            await self.send("endpoint",reason=reason,duration_ms=len(pcm)//32,tail_ms=tail)
+            self.task=asyncio.create_task(self.process(self.seq,pcm=pcm,endpoint=reason,tail_ms=tail))
         elif event=="short":
             self.phase="listening"
             await self.send("status",state="listening")
@@ -289,7 +321,11 @@ class Call:
                 elif msg.get("type")=="playback_started" and msg.get("turn")==self.seq and self.phase=="awaiting_playback":
                     self.detector.reset()
                     self.phase="speaking";self.playback_at=time.monotonic()
+                    wait=msg.get("estimated_wait_ms")
+                    if type(wait) is int and 0<=wait<=120000:
+                        print(f"[voice] turn={self.seq} estimated_wait_ms={wait}",flush=True)
                 elif msg.get("type")=="playback_done" and msg.get("turn")==self.seq and self.phase in ("speaking","awaiting_playback"):
+                    if self.summary_in_flight==self.seq:self.summary_in_flight=None
                     self.detector.reset();self.phase="listening"
                     await self.send("status",state="listening")
 

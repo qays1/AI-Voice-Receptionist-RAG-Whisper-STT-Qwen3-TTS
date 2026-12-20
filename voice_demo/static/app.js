@@ -1,13 +1,22 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,heard=false,errorTimer=null,closing=false,playbackAck=false,micFrames=0;
-const metricIds=["stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","tts_total_ms","first_audio_ms","playback_ms","generation_total_ms"];
+let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,errorTimer=null,closing=false,playbackAck=false,micFrames=0;
+let vadTail=null;
+const metricIds=["vad_tail_ms","estimated_wait_ms","stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","tts_total_ms","first_audio_ms","playback_ms","generation_total_ms"];
 const states={idle:["جاهزة تحكي معك","ابدأ المكالمة واسمح باستخدام المايك"],listening:["بسمعك","احكي براحتك"],capturing:["بسمع كلامك","كمّل، لما توقف نور رح ترد"],transcribing:["بفهم كلامك","جاري تحويل الصوت لنص"],thinking:["لحظة واحدة","نور بتجهّز الرد"],synthesizing:["لحظة واحدة","جاري توليد صوت نور"],speaking:["نور بتحكي","بتقدر تقاطعها بأي وقت"]};
 function state(s){const v=states[s]||states.idle;$("orb").dataset.state=s;$("voiceState").textContent=v[0];$("voiceHint").textContent=v[1];$("finishBtn").disabled=s!=="capturing"}
 function error(msg){clearTimeout(errorTimer);$("error").textContent=msg;$("error").hidden=false;errorTimer=setTimeout(()=>$("error").hidden=true,8500)}
 async function api(url,options={}){const r=await fetch(url,options);if(!r.ok){let msg="تعذر الاتصال";try{msg=(await r.json()).detail||msg}catch{}throw new Error(msg)}return r.json()}
-function clearMetrics(){for(const id of metricIds)$(id).textContent="—";turnStarted=null;heard=false}
-function metrics(values){for(const [k,v] of Object.entries(values))if(metricIds.includes(k))$(k).textContent=String(v)}
+function clearMetrics(){
+  for(const id of metricIds)$(id).textContent="—";
+  $("turnRoute").textContent="قياسات آخر رد · ms";
+  turnStarted=null;vadTail=null;
+}
+function metrics(values){
+  const routes={recheck:"إعادة الملخّص بعد المقاطعة",local:"رد محلي",llm:"رد بمساعدة LLM",greeting:"ترحيب",retry:"طلب إعادة الكلام",mock:"اختبار"};
+  if(routes[values.route])$("turnRoute").textContent=routes[values.route]+" · ms";
+  for(const [k,v] of Object.entries(values))if(metricIds.includes(k))$(k).textContent=String(v)
+}
 function message(role,text){$("messages").querySelector(".empty")?.remove();const row=document.createElement("div");row.className="msg "+role;const tag=document.createElement("span");tag.className="label";tag.textContent=role==="user"?"إنت":"نور";const bubble=document.createElement("div");bubble.className="bubble";bubble.dir="auto";bubble.textContent=text;row.append(tag,bubble);$("messages").append(row);$("messages").scrollTop=$("messages").scrollHeight}
 function history(p){$("messages").replaceChildren();if(!p.history.length){const a=document.createElement("div");a.className="empty";a.textContent="المحادثة رح تظهر هون بعد ما تبدأ المكالمة."; $("messages").append(a)}else p.history.forEach(x=>message(x.role,x.content))}
 function render(p,loadHistory=false){
@@ -50,10 +59,17 @@ function playPacket(data){
   s.start(at);
   if(!playbackAck){
     playbackAck=true;
-    // The server enables acoustic interruption only once audio is queued for playback.
-    send({type:"playback_started",turn:seq});
+    const ack={type:"playback_started",turn:seq};
+    if(turnStarted!==null){
+      const elapsed=Math.round(performance.now()-turnStarted+(at-ctx.currentTime)*1000);
+      metrics({playback_ms:elapsed});
+      if(vadTail!==null){
+        ack.estimated_wait_ms=elapsed+vadTail;
+        metrics({estimated_wait_ms:ack.estimated_wait_ms});
+      }
+    }
+    send(ack);
   }
-  if(!heard&&turnStarted!==null){heard=true;metrics({playback_ms:Math.round(performance.now()-turnStarted+(at-ctx.currentTime)*1000)})}
 }
 function showRuntime(h){
   const badge=$("serverBadge");
@@ -82,12 +98,15 @@ function onMessage(e){
   if(m.turn>seq){stopAudio();seq=m.turn;clearMetrics()}
   switch(m.type){
     case "interrupt":stopAudio();clearMetrics();break;
-    case "status":state(m.state);if(m.state==="transcribing"||m.state==="thinking"&&turnStarted===null)turnStarted=performance.now();break;
+    case "status":state(m.state);if((m.state==="transcribing"||m.state==="thinking")&&turnStarted===null)turnStarted=performance.now();break;
     case "assistant":message("assistant",m.text);break;
     case "user":message("user",m.text);break;
     case "profile":render(m.profile);break;
     case "metrics":metrics(m.values);break;
     case "endpoint":{
+      turnStarted=performance.now();
+      vadTail=Number.isFinite(m.tail_ms)?m.tail_ms:null;
+      if(vadTail!==null)metrics({vad_tail_ms:vadTail});
       const reason={silence:"سكوت",manual:"إرسال يدوي",max_duration:"وصل حدّ التسجيل",stream_gap:"انقطاع الصوت"}[m.reason] || m.reason;
       $("endpointInfo").textContent="آخر مقطع · "+(m.duration_ms/1000).toFixed(2)+" ثانية · "+reason;
       break;

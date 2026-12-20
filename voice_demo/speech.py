@@ -14,6 +14,7 @@ from .asr_worker import IsolatedASR
 class Speech:
     def __init__(self,mock=False):
         self.mock=mock
+        self.http=None
         self.stt_lock=threading.Lock()
         self.tts_lock=threading.Lock()
 
@@ -51,6 +52,11 @@ class Speech:
         engine = getattr(self, "stt", None)
         if isinstance(engine, IsolatedASR):
             engine.close()
+
+    async def close_http(self):
+        if self.http is not None:
+            await self.http.aclose()
+            self.http=None
 
     def load_tts(self):
         import torch
@@ -108,21 +114,23 @@ class Speech:
         if not key:raise RuntimeError("Set OPENROUTER_API_KEY in voice_demo/.env")
         body={"model":os.getenv("OPENROUTER_MODEL","openai/gpt-4.1-mini"),"messages":messages(p,text),"temperature":0.2,"max_tokens":350,"response_format":{"type":"json_object"},"stream":True}
         chunks=[]
-        async with httpx.AsyncClient(timeout=httpx.Timeout(35,connect=10)) as client:
-            async with client.stream("POST","https://openrouter.ai/api/v1/chat/completions",headers={"Authorization":"Bearer "+key},json=body) as res:
-                res.raise_for_status()
-                async for line in res.aiter_lines():
-                    if not line.startswith("data:"):continue
-                    content=line[5:].strip()
-                    if content=="[DONE]":break
-                    evt=json.loads(content)
-                    if evt.get("error"):raise RuntimeError("LLM provider stream error")
-                    choices=evt.get("choices") or []
-                    if not choices:continue
-                    delta=choices[0].get("delta",{}).get("content")
-                    if delta:
-                        if not chunks:await on_token()
-                        chunks.append(delta)
+        if self.http is None:
+            self.http=httpx.AsyncClient(timeout=httpx.Timeout(20,connect=6),
+                                        limits=httpx.Limits(keepalive_expiry=60))
+        async with self.http.stream("POST","https://openrouter.ai/api/v1/chat/completions",headers={"Authorization":"Bearer "+key},json=body) as res:
+            res.raise_for_status()
+            async for line in res.aiter_lines():
+                if not line.startswith("data:"):continue
+                content=line[5:].strip()
+                if content=="[DONE]":break
+                evt=json.loads(content)
+                if evt.get("error"):raise RuntimeError("LLM provider stream error")
+                choices=evt.get("choices") or []
+                if not choices:continue
+                delta=choices[0].get("delta",{}).get("content")
+                if delta:
+                    if not chunks:await on_token()
+                    chunks.append(delta)
         raw="".join(chunks).strip()
         parsed=json.loads(raw)
         if not isinstance(parsed,dict):raise ValueError("LLM response was not a JSON object")
