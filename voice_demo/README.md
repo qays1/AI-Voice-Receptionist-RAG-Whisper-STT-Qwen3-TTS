@@ -91,6 +91,17 @@ QUICK_TURNS=0 .venv-voice-demo/bin/python -m voice_demo.live cohere --device mps
 
 Compare the same turns using `route=local` or `route=llm` and the matching `estimated_wait_ms` by turn ID. A dash for LLM timing on a local turn means no model request was sent. Exclude the greeting. Verify the final name, date, time and guest count in both runs.
 
+### Read the call log
+
+End a call and find the `[voice] call_summary` line. `avg_estimated_wait_ms` averages one browser estimate per measured turn. The summary also groups timings by route. It excludes the greeting and turns without a browser estimate, including text and manual endpoints. `barge_events` counts microphone-triggered interruptions across the whole call. It cannot tell a deliberate interruption from speaker feedback.
+
+- `before` and `after` show the booking stage (such as `time`, `guests`, `confirm` or `booked`). The timing log omits the caller's name and transcript.
+- `repeat=1` means the entire reply text matched the preceding reply. Two phrases with the same audio duration can have different words.
+- `tts_cached=1` means the first clause exactly matched audio synthesized in the preceding reply on this call. The server keeps up to six such clauses in memory, each at most ten seconds long. It always checks the new booking state before composing the response. A changed clause requires new audio.
+- `interrupted_turn` identifies which reply was cut off. `detected_at_ms` measures time from the browser's playback acknowledgement to detection. It does not measure how fast playback stopped.
+
+For a quick check, use a new profile and ask “مرحبا، بدي أحجز طاولة لبكرا”. Answer “على الثمانية ونص المسا”, “ثنين وعشرين” and “باسمي”. During readback, say “لحظة، خلّيهم ستة بدل ثنين وعشرين”. Ask “شو صار على حجزي؟” and check that the draft still needs confirmation. After Noor finishes, say “ثبّتيه”. Repeat the status question and verify the confirmed count. With headphones, let one complete reply play without speaking to check for unexpected interruptions.
+
 ## Demo flow
 
 1. Choose أحمد. Start a call; Noor should refer to his confirmed mock booking.

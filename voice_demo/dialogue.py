@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from .jo_numbers import DIGITS, party_count, number_text, sequence
 
 SLOTS = ("name", "date", "time", "guests")
+QUESTIONS = {"date":"لأي يوم الحجز؟", "time":"عَ أي ساعة بناسبك؟",
+             "guests":"كم شخص رح تكونوا؟", "name":"وباسم مين أسجّله؟"}
 TZ = ZoneInfo("Asia/Amman")
 TABLE_SIZE = 20
 PARTY_LIMIT = TABLE_SIZE * 2
@@ -137,7 +139,37 @@ def explicit_confirmation(text):
     return words in {"اه","اي","ايوه","ايوا","نعم","صح","تمام","ممتاز","اكيد","ماشي","اوك","اوكي","yes","ok","okay","correct","confirm",
                      "تمام اكد","اه تمام","ايوه تمام","اه اكيد","تمام صح","تمام ثبت","اه ثبت","ثبت الحجز",
                      "اكيد ثبت","اكد الحجز","تمام اكد الحجز","تمام ثبت الحجز","صح اكد","صح تمام","مية بالمية","يسلمو تمام","تمام هيك","مزبوط","مظبوط","صحيح","اه صح","ايوه صح","تمام احجزي","اكيد احجزي","yes confirm","okay confirm",
-                     "اه صح هيك تمام","تمام اكدي","اكدي الحجز","تمام اكدي الحجز","ثبتي الحجز","تمام ثبتي الحجز","اه ثبتيه","تمام ثبتيه"}
+                     "اه صح هيك تمام","تمام اكدي","اكدي الحجز","تمام اكدي الحجز","ثبتي الحجز","تمام ثبتي الحجز","اه ثبتيه","تمام ثبتيه",
+                     "اكدي","اكديه","اه اكدي","اه اكديه","اكديلي الحجز","اكدي حجزي",
+                     "ثبتي","ثبتيه","اه ثبتي","تمام ثبتي","ثبتيلي الحجز","ثبتي حجزي"}
+
+def booking_inquiry(text):
+    """Exact status requests only. Questions containing changes need the planner."""
+    words = re.sub(r"^(?:طيب |طب )", "", intent_words(text))
+    return words in {"شو صار علي حجزي","شو صار على حجزي","شو صار بحجزي","شو وضع حجزي",
+                     "شو صار بالحجز","شو حجزي","شو تفاصيل حجزي","شو تفاصيل الحجز",
+                     "عندي حجز","في حجز باسمي","في الي حجز","حجزي تاكد","تاكد الحجز",
+                     "متي حجزي","متى حجزي","ايمتي حجزي","ايمتى حجزي","ذكريني بحجزي",
+                     "do i have a booking","do i have a reservation"}
+
+def booking_status(p):
+    """State the difference between an active booking and a pending change."""
+    booked, draft = p["booking"], p["draft"]
+    current = booked and booked["date"] >= today().isoformat()
+    if not draft:
+        if current:
+            return "حجزك مؤكّد "+summary(booked)+"."
+        return "لسّه ما عندك حجز مؤكّد. بدّك نحجزلك؟"
+    if draft.get("date", today().isoformat()) < today().isoformat():
+        p["asked_slot"]="date"
+        return "تاريخ الطلب مرق. لأي يوم بدّك الحجز؟"
+    prefix = "حجزك الأصلي لسه مؤكّد، والتعديل بستنى موافقتك." if current else "لسّه ما ثبّتنا الحجز."
+    missing = next((k for k in QUESTIONS if k not in draft), None)
+    if missing:
+        p["asked_slot"]=missing
+        return prefix+" "+QUESTIONS[missing]
+    p["awaiting"]=True
+    return prefix+" الطلب "+summary(draft)+"، منثبّته؟"
 
 def explicit_cancellation(text):
     words=intent_words(text)
@@ -199,7 +231,10 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
             p["awaiting"]=True
             reply="معلش بس أتأكد، منثبّت الحجز "+summary(p["draft"])+"؟"
         else:
+            p["asked_slot"]=old.get("asked_slot")
             reply=ask_again(p)
+    elif booking_inquiry(text):
+        reply=booking_status(p)
     elif is_capacity_question(text):
         reply="أكبر طاولة عنا بتسع عشرين شخص. إذا عددكم أكتر، منقدر نرتّب طاولتين جنب بعض لحد أربعين شخص."
     elif was_awaiting and not patch and words in {"لا","لا شكرا","مش موافق","مش موافقة","مش هيك","no","لا استني"}:
@@ -208,7 +243,9 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
         p["asked_slot"]="guests"
         reply="منقدر نستقبل من شخص لأربعين على طاولتين بالكثير. كم شخص بالضبط؟"
     elif invalid:
-        reply="معلش، في معلومة مش واضحة. "+{"date":"لأي يوم الحجز؟","time":"على أي ساعة؟","name":"باسم مين الحجز؟"}.get(sorted(invalid)[0],"كمان مرّة؟")
+        field=next((k for k in QUESTIONS if k in invalid),None)
+        p["asked_slot"]=field
+        reply="معلش، في معلومة مش واضحة. "+QUESTIONS.get(field,"كمان مرّة؟")
     elif ungrounded:
         p["asked_slot"]="guests"
         reply="خلّيني أتأكد من العدد، كم شخص بالضبط؟"
@@ -234,7 +271,10 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
         p["draft"]=existing
         changed=before!=existing
         ready=all(k in existing for k in SLOTS)
-        if action=="confirm" and ready and was_awaiting and not changed and explicit_confirmation(text):
+        if ready and existing["date"] < today().isoformat():
+            p["asked_slot"]="date"
+            reply="تاريخ الطلب مرق. لأي يوم بدّك الحجز؟"
+        elif action=="confirm" and ready and was_awaiting and not changed and explicit_confirmation(text):
             p["booking"]=copy.deepcopy(existing);p["draft"]={};p["awaiting"]=False
             reply="خلص، ثبّتتلك الحجز، "+("منستناكم!" if existing["guests"]>1 else "منستناك!")
         elif ready:
@@ -246,9 +286,9 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
             if action=="confirm" and not changed:reply="معلش بس أتأكد، منثبّت الحجز "+summary(existing)+"؟ احكي تمام إذا المعلومات صح."
         else:
             p["awaiting"]=False
-            missing=next(k for k in ("date","time","guests","name") if k not in existing)
+            missing=next(k for k in QUESTIONS if k not in existing)
             p["asked_slot"]=missing
-            reply={"date":"لأي يوم الحجز؟","time":"عَ أي ساعة بناسبك؟","guests":"كم شخص رح تكونوا؟","name":"وباسم مين أسجّله؟"}[missing]
+            reply=QUESTIONS[missing]
             if existing.get("guests",0)>TABLE_SIZE and existing.get("guests")!=before.get("guests"):
                 reply="ل"+people(existing["guests"])+" منرتّب طاولتين جنب بعض. "+reply.removeprefix("تمام، ")
     p["turns"]+=1

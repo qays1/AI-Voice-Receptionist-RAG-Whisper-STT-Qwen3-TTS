@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .dialogue import apply_turn,greeting,normalize_speech,ask_again,explicit_confirmation
+from .dialogue import SLOTS,apply_turn,greeting,normalize_speech,ask_again,explicit_confirmation
 from .speech import Speech
 from .quick_turns import quick_plan
 from .stt import repetitive
@@ -105,6 +105,18 @@ def phrases(text):
         if words:yield " ".join(words)
 
 
+def booking_stage(profile):
+    """Short, non-identifying labels for the timing log."""
+    if profile["awaiting"]:
+        return "confirm"
+    slot=profile.get("asked_slot")
+    if slot in SLOTS:
+        return slot
+    if profile["draft"]:
+        return "draft"
+    return "booked" if profile["booking"] else "open"
+
+
 class Call:
     def __init__(self,ws,key,p,detector):
         self.ws=ws;self.key=key;self.p=p;self.store=app.state.store;self.speech=app.state.speech
@@ -112,6 +124,11 @@ class Call:
         self.phase="processing";self.playback_at=0.0;self.capture=False
         self.quick=os.getenv("QUICK_TURNS","1")=="1" and not MOCK
         self.summary_in_flight=None
+        self.previous_reply=None
+        self.previous_clips={}
+        self.barges=0
+        self.waits={}
+        self.current_route=None
     async def send(self,kind,seq=None,**fields):
         async with self.lock:
             await self.ws.send_json({"type":kind,"turn":self.seq if seq is None else seq,**fields})
@@ -129,6 +146,12 @@ class Call:
         return self.seq
     async def speak(self,seq,text,started,metrics):
         first=True
+        self.current_route=metrics["route"]
+        metrics["repeat"]=int(text==self.previous_reply)
+        self.previous_reply=text
+        # Reuse only identical Sofelia output from the immediately preceding
+        # reply in this call. New turns still send fresh sequence numbers.
+        previous,self.previous_clips=self.previous_clips,{}
         if self.p["awaiting"] and metrics.get("route")!="retry":
             self.summary_in_flight=seq
         await self.send("assistant",seq,text=text)
@@ -137,15 +160,20 @@ class Call:
         tts_total=0.0
         for phrase in phrases(text):
             t=time.perf_counter()
-            pcm=await asyncio.to_thread(self.speech.synthesize,phrase)
+            cached=phrase in previous
+            pcm=previous[phrase] if cached else await asyncio.to_thread(self.speech.synthesize,phrase)
             elapsed=(time.perf_counter()-t)*1000
             tts_total+=elapsed
             if seq!=self.seq:return
+            if len(self.previous_clips)<6 and 0<len(pcm)<=480000:
+                self.previous_clips[phrase]=pcm
             if first:
+                metrics["tts_cached"]=int(cached)
                 metrics["first_audio_ms"]=round((time.perf_counter()-started)*1000)
                 metrics["tts_first_ms"]=round(elapsed)
                 await self.send("metrics",seq,values=metrics)
-                fields=("route","vad_tail_ms","stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","first_audio_ms")
+                fields=("route","vad_tail_ms","stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","first_audio_ms",
+                        "before","after","repeat","tts_cached")
                 timing=" ".join(f"{k}={metrics.get(k,'-')}" for k in fields)
                 print(f"[voice] turn={seq} {timing} first_phrase_audio_ms={len(pcm)//48}",flush=True)
                 self.phase="awaiting_playback"
@@ -174,7 +202,7 @@ class Call:
 
     async def process(self,seq,pcm=None,text=None,endpoint="",tail_ms=None):
         clip=None
-        started=time.perf_counter();metrics={};uncertain=False;asr=None
+        started=time.perf_counter();metrics={"before":booking_stage(self.p)};uncertain=False;asr=None
         try:
             if pcm is not None:
                 if tail_ms is not None:metrics["vad_tail_ms"]=tail_ms
@@ -234,6 +262,7 @@ class Call:
                                 avg_logprob=asr.avg_logprob,uncertain=uncertain)
             new,reply=apply_turn(self.p,text,result,uncertain=uncertain or recheck,
                                  full_readback=interrupted_summary)
+            metrics["after"]=booking_stage(new)
             self.p=new;self.store.put(self.key,new)
             await self.log_slots(seq,clip,endpoint,"uncertain" if uncertain else "")
             await self.send("profile",seq,profile=self.store.public(new))
@@ -261,6 +290,15 @@ class Call:
         elif event=="short":
             self.phase="listening"
             await self.send("status",state="listening")
+
+    def log_summary(self):
+        if not self.waits:return
+        total=sum(count for count,_ in self.waits.values())
+        waited=sum(ms for _,ms in self.waits.values())
+        routes=" ".join(f"{route}_turns={n} {route}_avg_ms={ms/n:.0f}"
+                        for route,(n,ms) in sorted(self.waits.items()))
+        print(f"[voice] call_summary measured_turns={total} avg_estimated_wait_ms={waited/total:.0f} "
+              f"barge_events={self.barges} {routes}",flush=True)
 
     async def run(self):
         returning=self.p["visits"]>0
@@ -293,7 +331,12 @@ class Call:
                 else:
                     event,pcm=self.detector.feed(data,barge=barge)
                 if event=="start":
-                    print(f"[voice] {'barge-in' if barge else 'speech start'} rms={self.detector.last_rms:.0f} noise={self.detector.noise:.0f}",flush=True)
+                    event_label="speech start"
+                    if barge:
+                        self.barges+=1
+                        elapsed=round((time.monotonic()-self.playback_at)*1000)
+                        event_label=f"barge-in interrupted_turn={self.seq} detected_at_ms={elapsed}"
+                    print(f"[voice] {event_label} rms={self.detector.last_rms:.0f} noise={self.detector.noise:.0f}",flush=True)
                     self.phase="capturing"
                     await self.advance()
                     await self.send("status",state="capturing")
@@ -322,7 +365,9 @@ class Call:
                     self.detector.reset()
                     self.phase="speaking";self.playback_at=time.monotonic()
                     wait=msg.get("estimated_wait_ms")
-                    if type(wait) is int and 0<=wait<=120000:
+                    if type(wait) is int and 0<=wait<=120000 and self.current_route not in (None,"greeting"):
+                        count,total=self.waits.get(self.current_route,(0,0))
+                        self.waits[self.current_route]=(count+1,total+wait)
                         print(f"[voice] turn={self.seq} estimated_wait_ms={wait}",flush=True)
                 elif msg.get("type")=="playback_done" and msg.get("turn")==self.seq and self.phase in ("speaking","awaiting_playback"):
                     if self.summary_in_flight==self.seq:self.summary_in_flight=None
@@ -345,6 +390,7 @@ async def websocket(ws:WebSocket):
         await call.run()
     except WebSocketDisconnect:pass
     finally:
+        if call:call.log_summary()
         if call and call.task:
             call.task.cancel()
             with contextlib.suppress(asyncio.CancelledError,WebSocketDisconnect,RuntimeError):await call.task
