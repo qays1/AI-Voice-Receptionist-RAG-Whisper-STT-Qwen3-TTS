@@ -2,8 +2,8 @@
 from datetime import timedelta
 import re
 
-from .dialogue import SLOTS, booking_inquiry, explicit_confirmation, is_capacity_question, today
-from .jo_numbers import normalize, number_text
+from .dialogue import SLOTS, booking_inquiry, explicit_confirmation, farewell, is_capacity_question, today
+from .jo_numbers import clock_words, guest_edit, normalize, number_text, standalone_count
 
 
 _CLOCK_FORMS = {"اولى": 1, "اولي": 1, "ثانية": 2, "ثالثة": 3, "رابعة": 4,
@@ -13,7 +13,7 @@ _CLOCK_FORMS = {"اولى": 1, "اولي": 1, "ثانية": 2, "ثالثة": 3, 
 
 def _time(text):
     # Only explicit AM/PM or unmistakable 24-hour times. Never guess a missing period.
-    words = ":".join(normalize(part) for part in text.split(":"))
+    words = clock_words(text)
     words = re.sub(r"^(?:(?:علي |ع)?الساع[ةه] |علي |عال|ع )", "", words)
     words = re.sub(r"^ال(?=\S)", "", words)
     hour, sep, rest = words.partition(" ")
@@ -53,7 +53,7 @@ def _time(text):
 def quick_plan(p, text):
     """None means the turn needs the full conversational planner."""
     words = normalize(text)
-    if is_capacity_question(text) or booking_inquiry(text):
+    if is_capacity_question(text) or booking_inquiry(text) or farewell(text):
         return {"action": "none", "patch": {}}
     if not words or any(c in text for c in "؟?+-−") or re.search(r"\d[.,٫/]\d", text):
         return None
@@ -86,25 +86,21 @@ def quick_plan(p, text):
                                      "باسم " + normalize(p["name"]), "اسمي " + normalize(p["name"])}:
         return {"action": "reserve", "patch": {"name": p["name"]}}
 
-    if asked == "guests" or p["draft"].get("guests"):
-        count = number_text(words)
-        # A bare count is only safe when Noor explicitly asked for one.
-        change = re.fullmatch(r"(?:لا |لحظة |لحظه |استني )?(?:sorry |سوري )?(?:خليهم|عددنا|غيري العدد ل) (.+)", count)
+    existing = p["draft"] or p["booking"] or {}
+    if asked == "guests" or existing.get("guests"):
+        change = guest_edit(text, existing)
         if change:
-            count = change[1]
-            # "خلّيهم ستة بدل أربعة" only when the old count agrees with the draft.
-            if " بدل " in count:
-                count, old = count.split(" بدل ", 1)
-                if old != str(p["draft"].get("guests")):
-                    return None
-        elif asked != "guests":
-            return None
-        if count in {"شخصين", "لشخصين"}:
-            n = 2
-        else:
-            m = re.fullmatch(r"(?:(?:احنا|نحنا|عددنا|ل) )?([0-9]{1,3})(?: (?:شخص|اشخاص|ضيوف|people|guests))?", count)
-            if not m:
-                return None
-            n = int(m[1])
-        return {"action": "modify" if p["draft"].get("guests") else "reserve", "patch": {"guests": n}}
+            n, clock_text = change
+            patch = {"guests": n}
+            if clock_text is not None:
+                clock = _time(clock_text)
+                if clock is None:
+                    return None  # Send the whole utterance to the planner.
+                patch["time"] = clock
+            return {"action": "modify" if existing else "reserve", "patch": patch}
+        # A bare count is only safe when Noor explicitly asked for one.
+        if asked == "guests":
+            n = standalone_count(words)
+            if n is not None:
+                return {"action": "modify" if existing.get("guests") else "reserve", "patch": {"guests": n}}
     return None

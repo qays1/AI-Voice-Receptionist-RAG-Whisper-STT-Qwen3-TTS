@@ -5,7 +5,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
-from .jo_numbers import DIGITS, party_count, number_text, sequence
+from .jo_numbers import DIGITS, guest_edit, party_count, number_text, sequence
 
 SLOTS = ("name", "date", "time", "guests")
 QUESTIONS = {"date":"لأي يوم الحجز؟", "time":"عَ أي ساعة بناسبك؟",
@@ -143,19 +143,40 @@ def explicit_confirmation(text):
                      "اكدي","اكديه","اه اكدي","اه اكديه","اكديلي الحجز","اكدي حجزي",
                      "ثبتي","ثبتيه","اه ثبتي","تمام ثبتي","ثبتيلي الحجز","ثبتي حجزي"}
 
+def booking_recap(text):
+    """A request to recall the last details is never consent to a new booking."""
+    words = re.sub(r"^(?:طيب |طب )", "", intent_words(text))
+    return bool(re.fullmatch(
+        r"(?:شو كان|كيف كان) (?:الحجز|حجزي)|شو كانت تفاصيل (?:الحجز|حجزي)"
+        r"|شو كنت حاجز[ةه]?|شو كان موعد (?:الحجز|حجزي)", words))
+
+
+def farewell(text):
+    """Only standalone goodbyes, never a booking, a question or a cancellation."""
+    if "؟" in text or "?" in text:
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:طيب|طب|تمام|شكرا|يسلمو|يعطيك العافية|يعطيكي العافية) )?(?:يلا )?"
+        r"(?:باي(?: باي)?|بايباي|مع السلام[ةه]|bye(?: bye)?|goodbye|good bye)",
+        intent_words(text)))
+
+
 def booking_inquiry(text):
     """Exact status requests only. Questions containing changes need the planner."""
     words = re.sub(r"^(?:طيب |طب )", "", intent_words(text))
-    return words in {"شو صار علي حجزي","شو صار على حجزي","شو صار بحجزي","شو وضع حجزي",
+    return booking_recap(text) or words in {"شو صار علي حجزي","شو صار على حجزي","شو صار بحجزي","شو وضع حجزي",
                      "شو صار بالحجز","شو حجزي","شو تفاصيل حجزي","شو تفاصيل الحجز",
                      "عندي حجز","في حجز باسمي","في الي حجز","حجزي تاكد","تاكد الحجز",
                      "متي حجزي","متى حجزي","ايمتي حجزي","ايمتى حجزي","ذكريني بحجزي",
                      "do i have a booking","do i have a reservation"}
 
-def booking_status(p):
+def booking_status(p, *, recap=False):
     """State the difference between an active booking and a pending change."""
     booked, draft = p["booking"], p["draft"]
     current = booked and booked["date"] >= today().isoformat()
+    if recap and current:
+        extra = " وفي تعديل لسّه ما تثبّت." if draft else ""
+        return "حجزك المؤكّد "+summary(booked)+"."+extra
     if not draft:
         if current:
             return "حجزك مؤكّد "+summary(booked)+"."
@@ -168,6 +189,8 @@ def booking_status(p):
     if missing:
         p["asked_slot"]=missing
         return prefix+" "+QUESTIONS[missing]
+    if recap:
+        return "آخر طلب كان "+summary(draft)+". لسّه ما ثبّتناه."
     p["awaiting"]=True
     return prefix+" الطلب "+summary(draft)+"، منثبّته؟"
 
@@ -200,6 +223,12 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
     expecting=p.get("asked_slot")=="guests"
     words=intent_words(text)
     count=party_count(text,expecting)
+    if count is None and patch.get("time") and patch.get("guests") is not None:
+        # An ordinal hour ("السابعة") can leave just one numeric token, and
+        # "شخصين" can leave none. Only protect an independently parsed count.
+        edit=guest_edit(text,p["draft"] or p["booking"] or {})
+        if edit and edit[1] and edit[0]==patch["guests"]:
+            count=edit[0]
     if action=="none":
         # Discard unsolicited model changes on informational turns.
         patch={}
@@ -233,8 +262,14 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
         else:
             p["asked_slot"]=old.get("asked_slot")
             reply=ask_again(p)
+    elif farewell(text):
+        if p["draft"]:
+            reply=("حجزك الأصلي زي ما هو، ما ثبّتنا التعديل." if p["booking"]
+                   else "لسّه ما ثبّتنا الحجز.")+" مع السلامة!"
+        else:
+            reply="الله معك، مع السلامة!"
     elif booking_inquiry(text):
-        reply=booking_status(p)
+        reply=booking_status(p, recap=booking_recap(text))
     elif is_capacity_question(text):
         reply="أكبر طاولة عنا بتسع عشرين شخص. إذا عددكم أكتر، منقدر نرتّب طاولتين جنب بعض لحد أربعين شخص."
     elif was_awaiting and not patch and words in {"لا","لا شكرا","مش موافق","مش موافقة","مش هيك","no","لا استني"}:

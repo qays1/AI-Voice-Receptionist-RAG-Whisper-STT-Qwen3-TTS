@@ -73,6 +73,39 @@ def sequence(rendered):
     return [w for w in rendered.split() if w.isdecimal()]
 
 
+def clock_words(text):
+    return ":".join(normalize(part) for part in text.split(":"))
+
+
+def standalone_count(words):
+    count = number_text(words)
+    if count in {"شخصين", "لشخصين"}:
+        return 2
+    match = re.fullmatch(r"(?:(?:احنا|نحنا|عددنا|ل) )?([0-9]{1,3})(?: (?:شخص|اشخاص|ضيوف|people|guests))?", count)
+    return int(match[1]) if match else None
+
+
+def guest_edit(text, existing):
+    """Return a corrected party size and the separate clock expression, if any."""
+    words = clock_words(text)
+    change = re.fullmatch(
+        r"(?:(?:طب|طيب|لا|لحظة|لحظه|استني) )?(?:(?:sorry|سوري) )?"
+        r"(?:خليهم|عددنا|غيري العدد ل|بدنا نخليهم|بدي اخليهم|نخليهم) (.+)", words)
+    if not change:
+        return None
+    parts = re.split(r" (?:و ?)?(?=(?:(?:علي |ع)?الساع[ةه] |علي |عال))", change[1], maxsplit=1)
+    count = parts[0]
+    if " بدل " in count:
+        count, old = count.split(" بدل ", 1)
+        old_count = standalone_count(old)
+        if old_count is None or old_count != existing.get("guests"):
+            return None
+    n = standalone_count(count)
+    if n is None:
+        return None
+    return n, parts[1] if len(parts) == 2 else None
+
+
 def party_count(text, expecting_count=False):
     """Recover a count only with a clear party-size cue or an isolated slot answer."""
     words = number_text(text)
