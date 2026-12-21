@@ -21,6 +21,43 @@ def previous_request(confirmed=False):
 
 
 class FollowupSafetyTests(unittest.TestCase):
+    def test_cancellation_requires_a_clear_immediate_answer(self):
+        original = previous_request(confirmed=True)
+        plan = {"action":"cancel"}
+        pending, prompt = apply_turn(original, "بدي ألغي الحاجز بعد اذني", plan)
+        self.assertTrue(pending["awaiting_cancel"])
+        self.assertEqual(pending["booking"], original["booking"])
+        for answer in ("اه", "آه", "نعم", "أيوه", "yes"):
+            done, reply = apply_turn(pending, answer, {"action":"confirm"})
+            self.assertNotEqual(prompt, reply)
+            self.assertIsNone(done["booking"])
+            self.assertNotIn("awaiting_cancel", done)
+        for answer in ("لا", "ما تلغي الحجز", "آه؟", "تمام", "ثبتي الحجز", "شو كان الحجز؟"):
+            kept, _ = apply_turn(pending, answer, plan)
+            kept, _ = apply_turn(kept, "اه", plan)
+            self.assertEqual(kept["booking"], original["booking"], answer)
+        uncertain, _ = apply_turn(pending, "آه", plan, uncertain=True)
+        self.assertEqual(uncertain["booking"], original["booking"])
+        self.assertNotIn("awaiting_cancel", uncertain)
+
+    def test_llm_cannot_arm_cancellation_from_a_question_or_negative(self):
+        original = previous_request(confirmed=True)
+        for text in ("إذا بدي ألغي الحجز شو بعمل؟", "ألغي الحجز؟", "ما بدي ألغي الحجز",
+                     "لا تلغي الحجز", "شو وضع الحاجز", "آه"):
+            p, _ = apply_turn(original, text, {"action":"cancel"})
+            self.assertNotIn("awaiting_cancel", p)
+            p, _ = apply_turn(p, "آه", {"action":"cancel"})
+            self.assertEqual(p["booking"], original["booking"], text)
+
+    def test_short_cancel_command_needs_a_target(self):
+        p = previous_request(confirmed=True)
+        for text in ("الغيه", "cancel", "بدي ألغي الحاجز"):
+            asked, _ = apply_turn(p, text, {"action":"cancel"})
+            self.assertTrue(asked["awaiting_cancel"])
+            self.assertEqual(asked["booking"], p["booking"])
+        empty, _ = apply_turn(profile("ليان"), "بدي ألغي الحجز بعد إذنك", {"action":"cancel"})
+        self.assertNotIn("awaiting_cancel", empty)
+
     def test_confirmed_booking_is_preserved_until_approval(self):
         p = previous_request(confirmed=True)
         original = p["booking"].copy()
@@ -87,6 +124,38 @@ class FollowupSafetyTests(unittest.TestCase):
 
 
 class ControllerReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_permission_is_call_local_and_expires(self):
+        with patch.dict(os.environ, MOCK_MODE="1"):
+            from voice_demo import main
+        from voice_demo.storage import Store
+        store = Store(memory=True)
+        token, _ = store.login("أحمد", "unknown")
+        speech = SimpleNamespace(plan=AsyncMock(return_value={"action":"cancel"}),
+                                 transcribe_result=Mock(return_value=Transcript("اه")))
+        def connect():
+            key, p = store.get(token)
+            call = main.Call(SimpleNamespace(send_json=AsyncMock()), key, p, TurnDetector(mock=True),
+                             guest_store=store, speech=speech)
+            call.safe_speak = AsyncMock()
+            return call
+
+        for case in ("new call", "expired", "interrupted", "skipped turn", "typed"):
+            with self.subTest(case=case):
+                call = connect()
+                call.seq = 2
+                await call.process(2, text="بدي ألغي الحاجز بعد اذني")
+                self.assertNotIn("awaiting_cancel", store.get(token)[1])
+                if case == "new call":
+                    call = connect()
+                if case == "expired":
+                    call.cancel_question = (2, 0)
+                call.seq = 4 if case == "skipped turn" else 3
+                if case == "interrupted":
+                    await call.process(call.seq, pcm=bytes(16000))
+                else:
+                    await call.process(call.seq, text="اه")
+                self.assertEqual(store.get(token)[1]["booking"] is None, case == "typed")
+
     async def test_four_transcripts_end_in_confirmed_booking_without_remote_calls(self):
         with patch.dict(os.environ, MOCK_MODE="1"):
             from voice_demo import main

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .dialogue import SLOTS,apply_turn,greeting,normalize_speech,ask_again,explicit_confirmation
+from .dialogue import SLOTS,apply_turn,greeting,normalize_speech,ask_again,explicit_confirmation,cancellation_intent
 from .speech import Speech
 from .quick_turns import quick_plan
 from .stt import repetitive
@@ -112,6 +112,8 @@ def phrases(text):
 
 def booking_stage(profile):
     """Short, non-identifying labels for the timing log."""
+    if profile.get("awaiting_cancel"):
+        return "cancel_confirm"
     if profile["awaiting"]:
         return "confirm"
     slot=profile.get("asked_slot")
@@ -132,6 +134,7 @@ class Call:
         self.phase="processing";self.playback_at=0.0;self.capture=False
         self.quick=os.getenv("QUICK_TURNS","1")=="1" and not MOCK
         self.summary_in_flight=None
+        self.cancel_question=None
         self.previous_reply=None
         self.previous_clips={}
         self.barges=0
@@ -199,6 +202,7 @@ class Call:
         except asyncio.CancelledError:raise
         except Exception as exc:
             print("TTS error",type(exc).__name__,str(exc)[:180],flush=True)
+            self.cancel_question=None
             self.phase="listening";self.detector.reset()
             await self.send("error",seq,message="تعذّر توليد الصوت. افحص إعدادات Sofelia في التيرمنال.")
     async def log_slots(self,seq,clip,endpoint,guard=""):
@@ -210,7 +214,13 @@ class Call:
 
     async def process(self,seq,pcm=None,text=None,endpoint="",tail_ms=None):
         clip=None
-        started=time.perf_counter();metrics={"before":booking_stage(self.p)};uncertain=False;asr=None
+        # Consent is valid for one turn in this call only. A voice answer
+        # requires completed playback. Text users can read the prompt directly.
+        question,self.cancel_question=self.cancel_question,None
+        pending=bool(question and seq==question[0]+1 and time.monotonic()<question[1]
+                     and (pcm is None or self.summary_in_flight!=question[0]))
+        current=dict(self.p,awaiting_cancel=True) if pending else self.p
+        started=time.perf_counter();metrics={"before":booking_stage(current)};uncertain=False;asr=None
         try:
             if pcm is not None:
                 if tail_ms is not None:metrics["vad_tail_ms"]=tail_ms
@@ -255,6 +265,8 @@ class Call:
             recheck=interrupted_summary and explicit_confirmation(text)
             if recheck:
                 result={"action":"confirm","patch":{}}
+            elif cancellation_intent(text,pending):
+                result={"action":"cancel","patch":{}}
             else:
                 result=quick_plan(self.p,text) if self.quick and not uncertain else None
             if result is None:
@@ -268,9 +280,13 @@ class Call:
                 suggestion=result["heard_text"].strip()[:1500]
                 await self.send("asr_diagnostic",seq,raw=text,suggested=suggestion,
                                 avg_logprob=asr.avg_logprob,uncertain=uncertain)
-            new,reply=apply_turn(self.p,text,result,uncertain=uncertain or recheck,
+            new,reply=apply_turn(current,text,result,uncertain=uncertain or recheck,
                                  full_readback=interrupted_summary)
             metrics["after"]=booking_stage(new)
+            # Never persist consent state in a guest profile or on disk.
+            if new.pop("awaiting_cancel",False):
+                self.cancel_question=(seq,time.monotonic()+60)
+                self.summary_in_flight=seq
             self.p=new;self.store.put(self.key,new)
             await self.log_slots(seq,clip,endpoint,"uncertain" if uncertain else "")
             await self.send("profile",seq,profile=self.store.public(new))

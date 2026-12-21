@@ -202,6 +202,28 @@ def explicit_cancellation(text):
         r"(?:(?:بدي|لو سمحتي) )?(?:الغي|الغيه|لغي|لغيه|الغاء)(?: (?:كل )?(?:الحجز|حجزي))?(?: لو سمحتي)?"
         r"|cancel(?: (?:the |my )?booking)?", words))
 
+def cancellation_intent(text, pending=False):
+    """An ASR near-match can prompt for consent, never grant it."""
+    if "؟" in text or "?" in text:
+        return None
+    words = intent_words(text)
+    if pending:
+        if words in {"اه", "نعم", "ايوه", "ايوا", "اه اكيد", "اه الغيه",
+                     "اه الغي الحجز", "نعم الغيه", "yes", "yes cancel"}:
+            return "cancel"
+        if words in {"لا", "لا شكرا", "لا خليه", "خليه", "لا خليه زي ما هو",
+                     "لا تلغي", "لا تلغيه", "لا تلغي الحجز", "ما تلغي الحجز", "no"}:
+            return "keep"
+    if explicit_cancellation(text):
+        # A standalone "الغيه" could refer to an edit rather than the booking.
+        return "cancel" if pending or {"الحجز", "حجزي", "booking"}.intersection(words.split()) else "ask"
+    if re.fullmatch(
+        r"(?:(?:بدي|بدنا|ممكن|لو سمحتي?) )?(?:الغي|نلغي|لغي|لغيلي|تلغيلي|تلغي لي|الغاء) "
+        r"(?:الحجز|حجزي|الحاجز)(?: (?:بعد اذن(?:ك|ي|كم)|لو سمحتي?|من فضلك))?", words
+    ):
+        return "ask"
+    return None
+
 def is_capacity_question(text):
     words=intent_words(text)
     return bool(re.search(r"\b(?:اكبر (?:طاوله|طاولة)|سعة الطاولة|كم شخص بتسع|قديش بتسع|كم بتسع|how many people can)\b",words)
@@ -253,6 +275,7 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
             ungrounded=False
     reply=str(result.get("reply") or "معلش، ممكن توضحلي شوي؟")[:400]
     was_awaiting=p["awaiting"]
+    cancellation=cancellation_intent(text, p.pop("awaiting_cancel", False))
     p["asked_slot"]=None
     p["awaiting"]=False  # A side question or refusal breaks the immediate confirmation pair.
     if uncertain:
@@ -262,6 +285,21 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
         else:
             p["asked_slot"]=old.get("asked_slot")
             reply=ask_again(p)
+    elif cancellation=="keep":
+        reply="ولا يهمّك، ما غيّرت إشي."
+    elif cancellation and not (p["booking"] or p["draft"]):
+        reply="ما عندك حجز حالياً."
+    elif cancellation=="ask":
+        p["awaiting_cancel"]=True
+        target=("الحجز المؤكّد والتعديل" if p["booking"] and p["draft"] else
+                "الحجز" if p["booking"] else "طلب الحجز")
+        reply=f"بس أتأكّد، بدّك ألغِي {target}؟"
+    elif cancellation=="cancel":
+        p["draft"]={}
+        if p["booking"]:
+            p["booking"]=None
+            reply="تمام، لغيت الحجز التجريبي. يعطيك العافية!"
+        else:reply="ولا يهمك، شطبت طلب الحجز."
     elif farewell(text):
         if p["draft"]:
             reply=("حجزك الأصلي زي ما هو، ما ثبّتنا التعديل." if p["booking"]
@@ -284,15 +322,9 @@ def apply_turn(old, text, result, uncertain=False, *, full_readback=False):
     elif ungrounded:
         p["asked_slot"]="guests"
         reply="خلّيني أتأكد من العدد، كم شخص بالضبط؟"
-    elif action=="cancel" and not explicit_cancellation(text):
-        reply="بس أتأكد، بدك تلغي الحجز؟ إذا آه احكي الغي الحجز."
     elif action=="cancel":
-        # Require an explicit cancellation from the raw transcript.
-        p["draft"]={};p["awaiting"]=False
-        if p["booking"]:
-            p["booking"]=None
-            reply="تمام، لغيت الحجز التجريبي. يعطيك العافية!"
-        else:reply="ولا يهمك، شطبت طلب الحجز."
+        # A model guess alone cannot arm a destructive yes/no follow-up.
+        reply="ما غيّرت إشي. للإلغاء احكي ألغي الحجز."
     elif action in {"reserve","modify","confirm","new_booking"} or patch:
         existing=p["draft"]
         if action=="new_booking":

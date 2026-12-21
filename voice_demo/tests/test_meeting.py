@@ -80,6 +80,51 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(self.login()["booking"]["guests"], 4)
         self.assertEqual(self.host.read_text(), "host file must not be read")
 
+    def test_guest_cancellation_voice_then_text(self):
+        from voice_demo.stt import Transcript
+
+        def read_reply(ws):
+            events = {}
+            for _ in range(60):
+                packet = ws.receive()
+                if not packet.get("text"):
+                    continue
+                event = json.loads(packet["text"])
+                events[event["type"]] = event
+                if event["type"] == "audio_end":
+                    ws.send_json({"type":"playback_done","turn":event["turn"]})
+                    return events
+            self.fail("No complete audio reply")
+
+        def say(ws):
+            for _ in range(30):
+                ws.send_bytes(b"\xb8\x0b"*320)
+            ws.send_json({"type":"end_utterance"})
+            return read_reply(ws)
+
+        self.join()
+        self.login()
+        speech = self.app.state.speech
+        with patch.object(speech, "plan") as planner, patch.object(
+                speech, "transcribe_result", side_effect=[Transcript("بدي ألغي الحاجز بعد اذني"), Transcript("آه")]), \
+                self.client.websocket_connect("wss://demo.example/ws") as ws:
+            read_reply(ws)
+            prompt = say(ws)
+            self.assertEqual(prompt["metrics"]["values"]["after"], "cancel_confirm")
+            self.assertEqual(prompt["profile"]["profile"]["booking"]["guests"], 4)
+            ws.send_json({"type":"text","text":"لا"})
+            kept = read_reply(ws)
+            self.assertEqual(kept["profile"]["profile"]["booking"]["guests"], 4)
+            self.assertNotEqual(kept["assistant"]["text"], prompt["assistant"]["text"])
+            ws.send_json({"type":"text","text":"بدي ألغي الحجز بعد إذنك"})
+            self.assertEqual(read_reply(ws)["metrics"]["values"]["after"], "cancel_confirm")
+            reply = say(ws)
+            self.assertEqual(reply["metrics"]["values"]["route"], "local")
+            self.assertIsNone(reply["profile"]["profile"]["booking"])
+            self.assertIn("لغيت",reply["assistant"]["text"])
+            planner.assert_not_awaited()
+        self.assertIsNone(self.client.get("/api/profile").json()["booking"])
+
     def test_ws_call_busy_and_audio_capture_disabled(self):
         url = "wss://demo.example/ws"
         with self.assertRaises(WebSocketDisconnect), self.client.websocket_connect(url):
