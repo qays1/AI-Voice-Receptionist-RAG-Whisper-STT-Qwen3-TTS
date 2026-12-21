@@ -1,5 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
+const meeting=document.body.dataset.meeting==="true";
+let joined=!meeting;
 let profile=null,ws=null,ctx=null,stream=null,worklet=null,source=null,silent=null,muted=false,seq=0,queueEnd=0,sources=new Set(),audioEnded=false,timer=null,callStarted=0,starting=false,turnStarted=null,errorTimer=null,closing=false,playbackAck=false,micFrames=0;
 let vadTail=null;
 const metricIds=["vad_tail_ms","estimated_wait_ms","stt_ms","llm_ttft_ms","llm_ms","tts_first_ms","tts_total_ms","first_audio_ms","playback_ms","generation_total_ms"];
@@ -18,7 +20,7 @@ function metrics(values){
   for(const [k,v] of Object.entries(values))if(metricIds.includes(k))$(k).textContent=String(v)
 }
 function message(role,text){$("messages").querySelector(".empty")?.remove();const row=document.createElement("div");row.className="msg "+role;const tag=document.createElement("span");tag.className="label";tag.textContent=role==="user"?"إنت":"نور";const bubble=document.createElement("div");bubble.className="bubble";bubble.dir="auto";bubble.textContent=text;row.append(tag,bubble);$("messages").append(row);$("messages").scrollTop=$("messages").scrollHeight}
-function history(p){$("messages").replaceChildren();if(!p.history.length){const a=document.createElement("div");a.className="empty";a.textContent="المحادثة رح تظهر هون بعد ما تبدأ المكالمة."; $("messages").append(a)}else p.history.forEach(x=>message(x.role,x.content))}
+function renderHistory(p){$("messages").replaceChildren();if(!p.history.length){const a=document.createElement("div");a.className="empty";a.textContent="المحادثة رح تظهر هون بعد ما تبدأ المكالمة."; $("messages").append(a)}else p.history.forEach(x=>message(x.role,x.content))}
 function render(p,loadHistory=false){
   profile=p;$("login").hidden=true;$("workspace").hidden=false;$("logout").hidden=false;
   $("welcomeText").textContent="أهلين، "+p.name;$("visitBadge").textContent=p.visits?("زيارات: "+p.visits):"أول زيارة";
@@ -35,8 +37,8 @@ function render(p,loadHistory=false){
     item.className="slot";dt.textContent="ترتيب القعدة";dd.textContent=p.seating;item.append(dt,dd);$("slots").append(item);
   }
   $("confirmed").hidden=!(b&&hasDraft);if(b&&hasDraft)$("confirmed").textContent="الحجز السابق لسه مؤكد: "+b.name+" · "+b.date+" · "+b.time+" · "+b.guests+" أشخاص";
-  $("memoryNote").textContent="معلوماتك محفوظة بهذا الملف، حتى لو سكّرت الصفحة ورجعت.";
-  if(loadHistory)history(p);
+  $("memoryNote").textContent=meeting?"ذاكرتك مؤقتة بهالمتصفح لحد نهاية العرض.":"معلوماتك محفوظة بهذا الملف، حتى لو سكّرت الصفحة ورجعت.";
+  if(loadHistory)renderHistory(p);
 }
 async function signIn(name,gender){try{const p=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,gender})});render(p,true)}catch(e){error(e.message)}}
 $("loginForm").addEventListener("submit",e=>{e.preventDefault();signIn($("name").value,$("gender").value)});
@@ -75,7 +77,7 @@ function showRuntime(h){
   const badge=$("serverBadge");
   badge.classList.toggle("online",h.ready&&!h.mock);
   badge.classList.toggle("warn",!h.ready||h.mock);
-  badge.lastChild.textContent=!h.ready?" التفريغ متوقّف":h.mock?" وضع الاختبار":" جاهز · محلي";
+  badge.lastChild.textContent=!h.ready?" التفريغ متوقّف":h.mock?" وضع الاختبار":meeting?(h.busy&&!ws?" نور مشغولة":" عرض مباشر"):" جاهز · محلي";
   $("runtimeLine").dataset.state=h.ready?"ready":"offline";
   $("runtimeModel").textContent=h.ready?h.stt+(h.stt_device==="MLX"?"":" · "+h.stt_device.toUpperCase()):"Offline";
   $("runtimeVad").textContent=({webrtc:"WebRTC",silero:"Silero",energy:"Mock"})[h.vad]||h.vad;
@@ -86,6 +88,7 @@ function showRuntime(h){
   $("devModel").dir="ltr";
 }
 async function refreshRuntime(){
+  if(!joined)return;
   try{showRuntime(await api("/api/health",{cache:"no-store"}))}
   catch{showRuntime({ready:false,stt:"Offline",vad:"—",tts:"—"})}
 }
@@ -134,8 +137,11 @@ async function startCall(voice=true){
   if(starting||ws)return;starting=true;closing=false;$("callBtn").disabled=true;$("textCall").disabled=true;clearMetrics();
   try{
     ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+    if(meeting && (await api("/api/health",{cache:"no-store"})).busy){
+      throw new Error("نور بمكالمة ثانية هسّا، جرّب بعد شوي.");
+    }
     if(voice){
-      if(!navigator.mediaDevices?.getUserMedia||!ctx.audioWorklet)throw new Error("افتح localhost بمتصفح Chrome أو Edge لدعم المايك.");
+      if(!navigator.mediaDevices?.getUserMedia||!ctx.audioWorklet)throw new Error("افتح رابط العرض مباشرة في Chrome أو Edge واسمح باستخدام المايك.");
       stream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:$("device").value?{exact:$("device").value}:undefined,channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
       await ctx.audioWorklet.addModule("/assets/pcm-worklet.js?v=2");
       source=ctx.createMediaStreamSource(stream);worklet=new AudioWorkletNode(ctx,"pcm-capture");silent=ctx.createGain();silent.gain.value=0;source.connect(worklet).connect(silent).connect(ctx.destination);
@@ -155,8 +161,8 @@ async function startCall(voice=true){
     ws.onmessage=onMessage;
     ws.onopen=()=>{uiCall(true,voice);$("callBtn").disabled=false;state("listening");callStarted=Date.now();timer=setInterval(()=>{const s=Math.floor((Date.now()-callStarted)/1000);$("callTimer").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")},250)};
     ws.onerror=()=>error("تعذر اتصال WebSocket.");
-    ws.onclose=()=>{if(!closing)error("انتهى الاتصال بالخادم.");stopCall();refreshRuntime()};
-  }catch(e){error(e.message);await stopCall()}
+    ws.onclose=e=>{if(!closing)error(e.code===1013?"نور بمكالمة ثانية هسّا، جرّب بعد شوي.":"انتهى الاتصال بالخادم.");stopCall();refreshRuntime()};
+  }catch(e){error(e.name==="NotAllowedError"?"اسمح بالمايك من إعدادات الموقع، أو جرّب الاتصال النصي.":e.message);await stopCall()}
   finally{starting=false;$("callBtn").disabled=false;if(!ws)$("textCall").disabled=false}
 }
 async function stopCall(){
@@ -176,6 +182,38 @@ $("finishBtn").onclick=()=>send({type:"end_utterance"});
 $("interruptBtn").onclick=()=>{stopAudio();send({type:"interrupt"})};
 $("textForm").onsubmit=e=>{e.preventDefault();const text=$("textInput").value.trim();if(!text||ws?.readyState!==WebSocket.OPEN)return;stopAudio();send({type:"text",text});$("textInput").value=""};
 window.addEventListener("pagehide",()=>{if(ws)ws.close();stream?.getTracks().forEach(t=>t.stop())});
-(async()=>{await refreshRuntime();try{render(await api("/api/profile"),true)}catch{}listDevices()})();
+async function loadDemo(){
+  await refreshRuntime();
+  try{render(await api("/api/profile"),true)}catch{}
+  listDevices();
+}
+async function joinDemo(value){
+  const invite=value.includes("#") ? new URLSearchParams(value.split("#")[1]).get("invite")||"" : value;
+  $("inviteCode").value="";
+  $("inviteForm").hidden=true;
+  $("inviteMessage").textContent="بنتحقّق من رابط الدعوة…";
+  try{
+    await api("/api/join",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({invite})});
+    joined=true;
+    $("join").hidden=true;
+    $("login").hidden=false;
+    await loadDemo();
+  }catch(e){
+    $("inviteMessage").textContent=e.message;
+    $("inviteForm").hidden=false;
+    $("serverBadge").lastChild.textContent=" بانتظار الدعوة";
+  }
+}
+if(meeting){
+  const fragment=location.hash;
+  if(fragment)window.history.replaceState(null,"",location.pathname);
+  $("join").hidden=false;
+  $("login").hidden=true;
+  $("devMode").hidden=true;
+  $("loginNote").textContent="استخدم اسم تجريبي وسماعات. الصوت بمرّ عبر Cloudflare لجهاز المضيف، وبعض النصوص بتروح لمزوّد الذكاء الاصطناعي عبر OpenRouter. التطبيق ما بحفظ تسجيلات الضيوف. المكالمة لشخص واحد كل مرة.";
+  $("memoryLabel").textContent="خاصة بهالمتصفح خلال العرض";
+  $("inviteForm").onsubmit=e=>{e.preventDefault();joinDemo($("inviteCode").value.trim())};
+  joinDemo(fragment);
+}else loadDemo();
 window.addEventListener("focus",refreshRuntime);
 setInterval(()=>{if(!document.hidden)refreshRuntime()},15000);

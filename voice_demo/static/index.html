@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css?v=4">
+  <title>نور | دار عمّان</title><link rel="stylesheet" href="/assets/style.css?v=5">
 </head>
 <body>
 <header class="top">
@@ -10,13 +10,22 @@
   <div class="top-actions"><span id="serverBadge" class="pill"><i></i> جاري الاتصال</span><button id="logout" class="ghost" hidden>خروج</button></div>
 </header>
 <main>
+  <section id="join" class="welcome panel" hidden>
+    <div class="intro"><p class="eyebrow">دعوة خاصة · نور</p><h1>تجربة صوتية</h1>
+      <p id="inviteMessage" role="status">بنتحقّق من رابط الدعوة…</p></div>
+    <form id="inviteForm" hidden>
+      <label for="inviteCode">رابط الدعوة الكامل أو الرمز بعد ‎#invite=‎</label>
+      <input id="inviteCode" dir="ltr" type="password" required autocomplete="off" maxlength="512">
+      <button type="submit" class="primary">فتح التجربة</button>
+    </form>
+  </section>
   <section id="login" class="welcome panel">
     <div class="intro"><p class="eyebrow">دار عمّان</p><h1>أهلين وسهلين.</h1><p>احكي مع نور واحجز طاولتك باللهجة الأردنية.</p></div>
     <form id="loginForm">
       <label for="name">اسم الملف التجريبي</label><input id="name" maxlength="60" required placeholder="مثلاً قيس" autocomplete="off">
       <label for="gender">طريقة المخاطبة</label><select id="gender"><option value="unknown">محايدة</option><option value="male">مذكر</option><option value="female">مؤنث</option></select>
       <button type="submit" class="primary">دخول</button>
-      <p class="small">ملفات تجريبية محفوظة محلياً، بدون كلمة مرور أو حجز حقيقي.</p>
+      <p id="loginNote" class="small">ملفات تجريبية محفوظة محلياً، بدون كلمة مرور أو حجز حقيقي.</p>
       <div class="samples"><button type="button" class="sample" data-name="أحمد" data-gender="male"><b>أحمد</b><small>عميل سابق · حجز موجود</small></button><button type="button" class="sample" data-name="ليان" data-gender="female"><b>ليان</b><small>ملف جديد · بدون حجز</small></button></div>
     </form>
   </section>
@@ -42,7 +51,7 @@
       </section>
       <aside>
         <section class="panel memory-panel">
-          <div class="panel-head"><div><h2>ذاكرة العميل</h2><small>المعلومات المحفوظة محلياً</small></div><span class="dot green"></span></div>
+          <div class="panel-head"><div><h2>ذاكرة العميل</h2><small id="memoryLabel">المعلومات المحفوظة محلياً</small></div><span class="dot green"></span></div>
           <div class="identity"><div id="initial" class="initial"></div><div><b id="profileName"></b><small id="profileDetails"></small></div></div>
           <div class="booking-head"><h3>الحجز الحالي</h3><span id="bookingStatus" class="pill">لا يوجد</span></div>
           <dl id="slots" class="slots"></dl>
@@ -77,6 +86,6 @@
   <p id="error" role="alert" hidden></p>
 </main>
 <footer>مكالمة تجريبية · لا يتم تنفيذ حجوزات حقيقية</footer>
-<script src="/assets/app.js?v=6" defer></script>
+<script src="/assets/app.js?v=7" defer></script>
 </body>
 </html>

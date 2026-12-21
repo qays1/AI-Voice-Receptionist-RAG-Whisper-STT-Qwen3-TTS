@@ -8,9 +8,9 @@ from .dialogue import profile,today,clean_name,seating
 
 ROOT=Path(__file__).resolve().parent
 class Store:
-    def __init__(self,path=None):
-        self.path=Path(path or os.getenv("DEMO_STORE",str(ROOT/"data"/"profiles.json")))
-        if self.path.exists():self.data=json.loads(self.path.read_text(encoding="utf-8"))
+    def __init__(self,path=None,*,memory=False):
+        self.path=None if memory else Path(path or os.getenv("DEMO_STORE",str(ROOT/"data"/"profiles.json")))
+        if self.path is not None and self.path.exists():self.data=json.loads(self.path.read_text(encoding="utf-8"))
         else:
             p=profile("أحمد","male",True);p["visits"]=2;p["turns"]=1
             p["booking"]={"name":"أحمد","date":(today()+timedelta(days=1)).isoformat(),"time":"19:30","guests":4}
@@ -18,6 +18,7 @@ class Store:
             self.data={"profiles":{"أحمد":p,"ليان":profile("ليان","female",True)},"sessions":{}}
             self.save()
     def save(self):
+        if self.path is None:return
         self.path.parent.mkdir(parents=True,exist_ok=True)
         temp=self.path.with_suffix(".tmp")
         temp.write_text(json.dumps(self.data,ensure_ascii=False,indent=2),encoding="utf-8")

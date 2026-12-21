@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -41,9 +42,16 @@ def main(argv=None):
                     help="PyTorch ASR device. MLX uses its native runtime.")
     ap.add_argument("--vad", choices=["webrtc", "silero"], default="webrtc")
     ap.add_argument("--port", type=int, default=8001)
+    ap.add_argument("--share", action="store_true",
+                    help="Start an isolated two-hour guest demo through a Cloudflare Quick Tunnel")
     ap.add_argument("--benchmark", action="store_true", help="Use the verified manifest instead of a live call")
     ap.add_argument("--manifest", default="voice_demo/data/benchmark_capture/manifest.csv")
     args = ap.parse_args(argv)
+    if args.share:
+        if args.benchmark:
+            ap.error("--share is only available for live calls")
+        if not shutil.which("cloudflared"):
+            ap.error("Install the tunnel client first: brew install cloudflared")
     if args.device == "mps":
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     if args.benchmark and not Path(args.manifest).expanduser().is_file():
@@ -65,6 +73,9 @@ def main(argv=None):
     os.environ.update(STT_BACKEND=args.backend, STT_DEVICE=args.device, VAD_BACKEND=args.vad,
                       ASR_WORKER_PYTHON=worker if isolated else "", MOCK_MODE="0")
     print(f"[Noor] Requested ASR={args.backend} VAD={args.vad}. Waiting for model warm-up.", flush=True)
+    if args.share:
+        from .meeting import serve
+        return serve()
     import uvicorn
     uvicorn.run("voice_demo.main:app", host="127.0.0.1", port=args.port)
 

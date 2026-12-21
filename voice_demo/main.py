@@ -33,8 +33,7 @@ COOKIE="nova_demo_session"
 active=set()
 
 @asynccontextmanager
-async def lifespan(app):
-    app.state.store=Store()
+async def voice_runtime(app):
     app.state.speech=Speech(MOCK)
     if not MOCK and not os.getenv("OPENROUTER_API_KEY","").strip():
         raise RuntimeError("Missing OPENROUTER_API_KEY; copy voice_demo/.env.example to voice_demo/.env")
@@ -50,6 +49,12 @@ async def lifespan(app):
             await app.state.speech.close_http()
         finally:
             await asyncio.to_thread(app.state.speech.close)
+
+@asynccontextmanager
+async def lifespan(app):
+    app.state.store=Store()
+    async with voice_runtime(app):
+        yield
 
 app=FastAPI(title="Nova | Dar Amman",lifespan=lifespan)
 app.mount("/assets",StaticFiles(directory=ROOT/"static"),name="assets")
@@ -118,8 +123,11 @@ def booking_stage(profile):
 
 
 class Call:
-    def __init__(self,ws,key,p,detector):
-        self.ws=ws;self.key=key;self.p=p;self.store=app.state.store;self.speech=app.state.speech
+    def __init__(self,ws,key,p,detector,*,guest_store=None,speech=None):
+        self.ws=ws;self.key=key;self.p=p
+        self.guest=guest_store is not None
+        self.store=guest_store if self.guest else app.state.store
+        self.speech=speech if speech is not None else app.state.speech
         self.detector=detector;self.task=None;self.seq=0;self.lock=asyncio.Lock()
         self.phase="processing";self.playback_at=0.0;self.capture=False
         self.quick=os.getenv("QUICK_TURNS","1")=="1" and not MOCK
@@ -352,7 +360,7 @@ class Call:
                     self.detector.reset();self.phase="processing";seq=await self.advance()
                     self.task=asyncio.create_task(self.process(seq,text=msg["text"][:1500]))
                 elif msg.get("type")=="capture_opt_in":
-                    self.capture=msg.get("enabled") is True and not MOCK
+                    self.capture=msg.get("enabled") is True and not MOCK and not self.guest
                     await self.send("capture_state",enabled=self.capture)
                 elif msg.get("type")=="interrupt":
                     self.detector.reset();self.phase="listening"

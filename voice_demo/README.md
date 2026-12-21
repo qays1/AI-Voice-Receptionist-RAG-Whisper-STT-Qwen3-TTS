@@ -1,6 +1,24 @@
 # Noor · Dar Amman — Jordanian voice demo
 
-A standalone restaurant reservation prototype, separate from the original Nova RAG service. No real reservations, database engine, external customer integrations, or real customer records. The profiles and restaurant are synthetic. The demo is intended to run on localhost only; name-based profile selection is **not production authentication**.
+A standalone restaurant reservation prototype, separate from the original Nova RAG service. No real reservations, database engine, external customer integrations, or real customer records. The profiles and restaurant are synthetic. The regular app is for localhost only. Name-based profile selection is **not production authentication**. For a private live test use the separate guest mode below.
+
+## Give meeting guests a temporary microphone link
+
+On your Mac, stop any other copy of Noor to free up memory. Run these commands from the repository root. Use the same virtual environment, model setup and API key as the working local demo.
+
+```bash
+brew install cloudflared
+.venv-voice-demo/bin/python -m voice_demo.live cohere --device mps --vad webrtc --share
+```
+
+The launcher loads the models and opens a [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) on a dedicated loopback port. Wait for application startup to finish. Copy the entire HTTPS link printed under **MEETING LINK**, including its `#invite=` fragment. Anyone with the link can use the demo and incur LLM usage. Share it only in the private meeting. Keep the terminal open and your Mac awake. Stop sharing with **Ctrl+C**. The link also expires after two hours. Restarting the command creates a different invitation.
+
+1. Before the session, try the link on your phone with Wi-Fi off. Use a regular browser tab, allow the microphone and end your test call before handing over.
+2. Each visitor can choose a sample profile or enter a fictional name. Try أحمد to update a sample reservation or ليان to start from scratch. A single browser session can revisit its own profiles. Two separate browsers selecting the same name have separate histories. The room supports one concurrent call, up to 40 browser sessions and up to 20 profiles per session.
+3. If a chat client drops the fragment, paste the complete link or just its invitation code into the invitation screen. If the mic is blocked, grant permission in the browser or choose the text-only call. Use headphones and mute the meeting microphone on the testing device.
+4. The audio passes through Cloudflare to the host Mac. The app disables saving guest recordings and keeps guest profiles in host memory only while sharing. The configured LLM provider may receive text and recent context via OpenRouter. Use fictional information. Cloudflare and provider policies apply.
+
+Quick Tunnels are temporary test infrastructure with no availability guarantee. If the tunnel fails, check your connection and cloudflared configuration, then restart. For a screen-share fallback, omit `--share` and present the localhost demo. Never forward the ordinary local server to the internet.
 
 ## Switch the live transcription model on an existing Mac installation
 
